@@ -19,7 +19,7 @@ export function LessonInteractiveWidget({ type }: LessonInteractiveWidgetProps) 
   const [loopCount, setLoopCount] = useState<number>(3);
   const [webStep, setWebStep] = useState<'frontend' | 'api' | 'backend'>('frontend');
   const [activeLang, setActiveLang] = useState<'html' | 'css' | 'js' | 'python'>('html');
-  const [dnsDomain, setDnsDomain] = useState<'google.com' | 'murodillayev.dev' | 'uzedu.uz'>('murodillayev.dev');
+  const [dnsDomain, setDnsDomain] = useState<'google.com' | 'istudy.uz' | 'uzedu.uz'>('istudy.uz');
   const [promptQuality, setPromptQuality] = useState<'weak' | 'pro'>('pro');
   const [sampleType, setSampleType] = useState<'string' | 'number' | 'boolean'>('string');
   const [fnInputA, setFnInputA] = useState<number>(12);
@@ -496,7 +496,7 @@ export function LessonInteractiveWidget({ type }: LessonInteractiveWidgetProps) 
 
   if (type === 'network') {
     const dnsMap = {
-      'murodillayev.dev': { ip: '104.21.48.192', cloud: 'Google Cloud / CDN' },
+      'istudy.uz': { ip: '104.21.48.192', cloud: 'Google Cloud / CDN' },
       'google.com': { ip: '142.250.185.78', cloud: 'Google Global Server' },
       'uzedu.uz': { ip: '195.158.12.44', cloud: 'Milliy Server (Toshkent)' },
     };
@@ -507,7 +507,7 @@ export function LessonInteractiveWidget({ type }: LessonInteractiveWidgetProps) 
           DNS tarjimasini sinab ko‘ring — sayt nomini tanlang:
         </p>
         <div className="flex flex-wrap gap-1.5 bg-slate-100 dark:bg-slate-800 p-1 rounded-lg mb-3">
-          {(['murodillayev.dev', 'google.com', 'uzedu.uz'] as const).map((dom) => (
+          {(['istudy.uz', 'google.com', 'uzedu.uz'] as const).map((dom) => (
             <button
               key={dom}
               type="button"

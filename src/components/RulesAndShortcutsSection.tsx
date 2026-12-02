@@ -185,7 +185,7 @@ export function RulesAndShortcutsSection({
           <div className="md:col-span-7 p-5 sm:p-6 flex flex-col justify-between gap-4">
             <div>
               <p className="text-xs font-semibold text-sky-700 dark:text-sky-400 mb-1">
-                BilimKod · Yosh foydalanuvchilar maktabi
+                iStudy IT Kurslar · Yosh foydalanuvchilar maktabi
               </p>
               <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white text-balance">
                 Bolalar uchun qoidalar va Ctrl+Shift tugmalari
@@ -614,9 +614,23 @@ export function RulesAndShortcutsSection({
 
         {/* TAB 3: Interactive Kids Mini-Quiz */}
         {activeTab === 'sinov' && (
-          <div className="max-w-2xl mx-auto">
+          <div className="max-w-4xl mx-auto">
             {!quizDone ? (
-              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 sm:p-6 space-y-5">
+              (() => {
+                const quizSlots = [
+                  { stage: 'justify-start pt-1', card: 'w-[94%] sm:w-full max-w-2xl mr-auto ml-0' },
+                  { stage: 'justify-center', card: 'w-full max-w-2xl mx-auto' },
+                  { stage: 'justify-end pb-2', card: 'w-[94%] sm:w-full max-w-2xl ml-auto mr-0' },
+                  { stage: 'justify-start pt-12 sm:pt-16', card: 'w-[94%] sm:w-full max-w-2xl ml-auto mr-0' },
+                  { stage: 'justify-end pb-12 sm:pb-16', card: 'w-[94%] sm:w-full max-w-2xl mr-auto ml-0' },
+                ];
+                const slot = quizSlots[quizIndex % quizSlots.length];
+                return (
+                  <div className={`min-h-[68dvh] flex flex-col transition-all duration-300 ${slot.stage}`}>
+                    <div
+                      key={quizIndex}
+                      className={`${slot.card} bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 sm:p-6 space-y-5 transition-all duration-300`}
+                    >
                 <div className="flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
                   <span className="font-mono font-semibold tabular-nums">
                     Savol {quizIndex + 1} / {RULES_QUIZ_QUESTIONS.length}
@@ -687,9 +701,12 @@ export function RulesAndShortcutsSection({
                     </button>
                   </div>
                 )}
-              </div>
+                    </div>
+                  </div>
+                );
+              })()
             ) : (
-              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 sm:p-8 text-center space-y-4">
+              <div className="max-w-2xl mx-auto bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 sm:p-8 text-center space-y-4">
                 <div className="w-14 h-14 mx-auto rounded-2xl bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-400 flex items-center justify-center">
                   <Trophy className="w-7 h-7" />
                 </div>

@@ -2,6 +2,7 @@ import type { User } from 'firebase/auth';
 import {
   collection,
   deleteDoc,
+  deleteField,
   doc,
   getDoc,
   onSnapshot,
@@ -358,9 +359,8 @@ export async function saveCertificateDoc(
   const safeId = cert.id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
   const safeResultId = (resultId || cert.attemptId).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
   const path = `certificates/${safeId}`;
-  if (cert.photoDataUrl || cert.aiNote) {
+  if (cert.aiNote) {
     saveCertMediaCache(safeId, {
-      photoDataUrl: cert.photoDataUrl,
       aiNote: cert.aiNote,
     });
   }
@@ -374,7 +374,7 @@ export async function saveCertificateDoc(
       trackTitle: cert.trackTitle.slice(0, 120),
       score: Math.trunc(cert.score),
       total: Math.trunc(cert.total),
-      percentage: Math.max(75, Math.min(100, Math.trunc(cert.percentage))),
+      percentage: Math.max(0, Math.min(100, Math.trunc(cert.percentage))),
       tierLabel: cert.gradeLabel.slice(0, 200),
       issuedAt: cert.issuedAt.slice(0, 80),
       issuerName: cert.issuerName.slice(0, 120),
@@ -389,6 +389,28 @@ export async function saveCertificateDoc(
     await setDoc(doc(db, 'certificates', safeId), payload);
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function updateCertificateDoc(cert: CertificateRecord): Promise<void> {
+  const safeId = cert.id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
+  const path = `certificates/${safeId}`;
+  saveCertMediaCache(safeId, {
+    aiNote: cert.aiNote?.trim() || undefined,
+  });
+  try {
+    await updateDoc(doc(db, 'certificates', safeId), {
+      studentName: cert.studentName.trim().slice(0, 100),
+      trackTitle: cert.trackTitle.trim().slice(0, 120),
+      tierLabel: cert.gradeLabel.trim().slice(0, 200),
+      issuerName: cert.issuerName.trim().slice(0, 120),
+      aiNote:
+        typeof cert.aiNote === 'string' && cert.aiNote.trim()
+          ? cert.aiNote.trim().slice(0, 400)
+          : deleteField(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
 
@@ -437,10 +459,9 @@ export function subscribeCertificates(
           percentage: Number(raw.percentage || 0),
           gradeLabel: String(raw.tierLabel || raw.gradeLabel || ''),
           issuedAt: String(raw.issuedAt || ''),
-          issuerName: String(raw.issuerName || 'BilimKod · murodillayev_dev'),
+          issuerName: String(raw.issuerName || 'iStudy IT Kurslar'),
           aiNote: typeof raw.aiNote === 'string' ? raw.aiNote : cached?.aiNote,
-          hasPhoto: Boolean(raw.hasPhoto || cached?.photoDataUrl),
-          photoDataUrl: cached?.photoDataUrl,
+          hasPhoto: false,
         } satisfies PersistedCertificate;
       });
       onData(items);

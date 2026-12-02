@@ -9,11 +9,11 @@ import {
   ClipboardCheck,
   Code2,
   Keyboard,
-  Lock,
   LogIn,
   Menu,
   Monitor,
   Terminal,
+  Timer,
   UserCheck,
   Video,
 } from 'lucide-react';
@@ -21,6 +21,7 @@ import type { ExamAttemptRecord, ExamScope } from './components/FinalExamSection
 import type { AppScreenId } from './components/MobileBottomNav';
 import { ResilientImage } from './components/ResilientImage';
 import { StudentSidebar, type SidebarDestination } from './components/StudentSidebar';
+import type { StudyTimerMode } from './components/StudyTimerModal';
 
 const AdminLockModal = lazy(() =>
   import('./components/AdminLockModal').then((m) => ({ default: m.AdminLockModal }))
@@ -63,6 +64,9 @@ const RulesAndShortcutsSection = lazy(() =>
     default: m.RulesAndShortcutsSection,
   }))
 );
+const StudyTimerModal = lazy(() =>
+  import('./components/StudyTimerModal').then((m) => ({ default: m.StudyTimerModal }))
+);
 const VideoLessonsSection = lazy(() =>
   import('./components/VideoLessonsSection').then((m) => ({ default: m.VideoLessonsSection }))
 );
@@ -103,17 +107,13 @@ import {
   subscribeCertificates,
   subscribeExamResults,
   subscribeUserProfile,
+  updateCertificateDoc,
   updateUserProgress,
   type PersistedExamResult,
   type UserProfileDoc,
 } from './services/firestoreService';
-import {
-  EXAM_COOLDOWN_MS,
-  formatRemainingCountdown,
-  isExamScopeLocked,
-} from './utils/examCooldown';
 
-const MAX_EXAM_ATTEMPTS = 3;
+const MAX_EXAM_ATTEMPTS = 999999;
 
 const STORAGE_COMPLETED = 'kodsavod_completed_lessons_v3';
 const STORAGE_WATCHED_VIDEOS = 'kodsavod_watched_videos_v3';
@@ -165,10 +165,7 @@ function normalizeExamResults(records: PersistedExamResult[]): PersistedExamResu
         : r.programmingTotal > 0 && r.literacyTotal === 0
           ? 'programming'
           : 'all');
-    const inferredPassed =
-      typeof r.passed === 'boolean'
-        ? r.passed
-        : r.tier !== 'retry' && r.total > 0 && r.score / r.total >= 0.75;
+    const inferredPassed = r.total > 0 && r.score === r.total;
     return {
       ...r,
       examScope: inferredScope,
@@ -186,6 +183,18 @@ export default function App() {
   const [activeScreen, setActiveScreen] = useState<AppScreenId>('kirish');
   const [mashqSubTab, setMashqSubTab] = useState<MashqSubTab>('lab');
   const [focusedLessonId, setFocusedLessonId] = useState<string | null>(null);
+
+  // Study Timer / Stopwatch state (persists while navigating across screens)
+  const [timerOpen, setTimerOpen] = useState(false);
+  const [timerMode, setTimerMode] = useState<StudyTimerMode>('timer');
+  const [timerDurationSec, setTimerDurationSec] = useState(15 * 60);
+  const [timerElapsedMs, setTimerElapsedMs] = useState(0);
+  const [timerRunning, setTimerRunning] = useState(false);
+  const [timerFinished, setTimerFinished] = useState(false);
+  const [timerSoundEnabled, setTimerSoundEnabled] = useState(true);
+  const [timerLaps, setTimerLaps] = useState<number[]>([]);
+  const timerStartRef = useRef<number | null>(null);
+  const timerTickLockRef = useRef(0);
 
   const [authUser, setAuthUser] = useState<User | null>(null);
   const [profileDisplayName, setProfileDisplayName] = useState<string | null>(null);
@@ -237,19 +246,12 @@ export default function App() {
       all: typeof saved.all === 'number' ? saved.all : 0,
     };
   });
-  const [examLockedUntil, setExamLockedUntil] = useState<Record<ExamScope, number>>(() => {
-    const saved = loadFromStorage<Partial<Record<ExamScope, number>>>(
-      STORAGE_EXAM_LOCKS,
-      DEFAULT_LOCKS
-    );
-    return {
-      literacy: typeof saved.literacy === 'number' ? saved.literacy : 0,
-      programming: typeof saved.programming === 'number' ? saved.programming : 0,
-      all: typeof saved.all === 'number' ? saved.all : 0,
-    };
+  const [examLockedUntil, setExamLockedUntil] = useState<Record<ExamScope, number>>({
+    literacy: 0,
+    programming: 0,
+    all: 0,
   });
   const [cloudUsers, setCloudUsers] = useState<UserProfileDoc[]>([]);
-  const [nowMs, setNowMs] = useState(() => Date.now());
   const [issuedCertificates, setIssuedCertificates] = useState<CertificateRecord[]>(() =>
     loadFromStorage(STORAGE_CERTIFICATES, [])
   );
@@ -452,40 +454,6 @@ export default function App() {
     }
   }, [examLockedUntil]);
 
-  const hasAnyActiveExamLock =
-    examLockedUntil.literacy > 0 ||
-    examLockedUntil.programming > 0 ||
-    examLockedUntil.all > 0;
-
-  useEffect(() => {
-    if (!hasAnyActiveExamLock) return;
-    const interval = window.setInterval(() => {
-      const current = Date.now();
-      setNowMs(current);
-
-      const expiredScopes = (['literacy', 'programming', 'all'] as ExamScope[]).filter(
-        (s) => examLockedUntil[s] > 0 && current >= examLockedUntil[s]
-      );
-      if (expiredScopes.length > 0) {
-        const nextLocks = { ...examLockedUntil };
-        const nextAttempts = { ...examAttempts };
-        for (const s of expiredScopes) {
-          nextLocks[s] = 0;
-          nextAttempts[s] = 0;
-        }
-        setExamLockedUntil(nextLocks);
-        setExamAttempts(nextAttempts);
-        if (authUser) {
-          void updateUserProgress(authUser.uid, {
-            examAttempts: nextAttempts,
-            examLockedUntil: nextLocks,
-          });
-        }
-      }
-    }, 1000);
-    return () => window.clearInterval(interval);
-  }, [hasAnyActiveExamLock, examLockedUntil, examAttempts, authUser]);
-
   useEffect(() => {
     try {
       localStorage.setItem(STORAGE_CERTIFICATES, JSON.stringify(issuedCertificates));
@@ -587,7 +555,7 @@ export default function App() {
     setExamAttempts((prev) => {
       const next: Record<ExamScope, number> = {
         ...prev,
-        [scope]: Math.min(MAX_EXAM_ATTEMPTS, (prev[scope] ?? 0) + 1),
+        [scope]: (prev[scope] ?? 0) + 1,
       };
       if (authUser) {
         void updateUserProgress(authUser.uid, { examAttempts: next });
@@ -596,19 +564,8 @@ export default function App() {
     });
   };
 
-  const handleLockExam24h = (scope: ExamScope) => {
-    const unlockAt = Date.now() + EXAM_COOLDOWN_MS;
-    setNowMs(Date.now());
-    setExamLockedUntil((prev) => {
-      const next: Record<ExamScope, number> = {
-        ...prev,
-        [scope]: unlockAt,
-      };
-      if (authUser) {
-        void updateUserProgress(authUser.uid, { examLockedUntil: next });
-      }
-      return next;
-    });
+  const handleLockExam24h = (_scope: ExamScope) => {
+    // Exam attempts are unlimited; never lock out students
   };
 
   const handleResetExamAttempts = (scope?: ExamScope) => {
@@ -662,11 +619,39 @@ export default function App() {
     }
   };
 
+  const handlePatchCertificate = async (
+    certId: string,
+    patch: Partial<CertificateRecord>
+  ) => {
+    const existing = issuedCertificates.find((c) => c.id === certId);
+    if (!existing) return;
+    const updatedCert: CertificateRecord = { ...existing, ...patch };
+    setIssuedCertificates((prev) => prev.map((c) => (c.id === certId ? updatedCert : c)));
+    if (authUser) {
+      try {
+        await updateCertificateDoc(updatedCert);
+      } catch {
+        // Local update remains applied even if non-admin edits own local preview
+      }
+    }
+  };
+
   const handleSaveCertificates = (nextCerts: CertificateRecord[]) => {
-    const prevIds = new Set(issuedCertificates.map((c) => c.id));
+    const prevMap = new Map(issuedCertificates.map((c) => [c.id, c]));
     const nextIds = new Set(nextCerts.map((c) => c.id));
 
-    const added = nextCerts.filter((c) => !prevIds.has(c.id));
+    const added = nextCerts.filter((c) => !prevMap.has(c.id));
+    const updated = nextCerts.filter((c) => {
+      const prev = prevMap.get(c.id);
+      if (!prev) return false;
+      return (
+        prev.studentName !== c.studentName ||
+        prev.trackTitle !== c.trackTitle ||
+        prev.gradeLabel !== c.gradeLabel ||
+        prev.issuerName !== c.issuerName ||
+        (prev.aiNote || '') !== (c.aiNote || '')
+      );
+    });
     const removed = issuedCertificates.filter((c) => !nextIds.has(c.id));
 
     setIssuedCertificates(nextCerts);
@@ -678,6 +663,9 @@ export default function App() {
         void saveCertificateDoc(cert, ownerUid, cert.attemptId);
       }
       if (isFirebaseBootstrapAdmin(authUser)) {
+        for (const cert of updated) {
+          void updateCertificateDoc(cert);
+        }
         for (const cert of removed) {
           void deleteCertificateDoc(cert.id);
         }
@@ -798,6 +786,139 @@ export default function App() {
     }
   };
 
+  // Accurate study timer / stopwatch tick
+  const playTimerChime = () => {
+    if (!timerSoundEnabled) return;
+    try {
+      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      if (!AudioCtx) return;
+      const ctx = new AudioCtx();
+      const now = ctx.currentTime;
+      [587.33, 880].forEach((freq, idx) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(freq, now + idx * 0.16);
+        gain.gain.setValueAtTime(0.08, now + idx * 0.16);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.16 + 0.35);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(now + idx * 0.16);
+        osc.stop(now + idx * 0.16 + 0.36);
+      });
+    } catch {
+      // Ignore audio restrictions
+    }
+  };
+
+  useEffect(() => {
+    if (!timerRunning) return;
+    timerStartRef.current = Date.now() - timerElapsedMs;
+    const id = window.setInterval(() => {
+      if (timerStartRef.current === null) return;
+      const elapsed = Date.now() - timerStartRef.current;
+      if (timerMode === 'timer') {
+        const remainingMs = timerDurationSec * 1000 - elapsed;
+        if (remainingMs <= 0) {
+          setTimerElapsedMs(timerDurationSec * 1000);
+          setTimerRunning(false);
+          setTimerFinished(true);
+          timerStartRef.current = null;
+          playTimerChime();
+          return;
+        }
+      }
+      setTimerElapsedMs(elapsed);
+    }, 250);
+    return () => window.clearInterval(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [timerRunning, timerMode, timerDurationSec]);
+
+  const timerElapsedSec = Math.floor(timerElapsedMs / 1000);
+  const timerDisplaySec =
+    timerMode === 'timer'
+      ? Math.max(0, timerDurationSec - timerElapsedSec)
+      : timerElapsedSec;
+
+  const formatStudyClock = (totalSeconds: number) => {
+    const safe = Math.max(0, Math.floor(totalSeconds));
+    const hrs = Math.floor(safe / 3600);
+    const mins = Math.floor((safe % 3600) / 60);
+    const secs = safe % 60;
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return hrs > 0 ? `${pad(hrs)}:${pad(mins)}:${pad(secs)}` : `${pad(mins)}:${pad(secs)}`;
+  };
+
+  const timerHasActivity =
+    timerRunning || timerFinished || (timerMode === 'stopwatch' ? timerElapsedSec > 0 : timerElapsedSec > 0);
+  const timerBadgeText = timerFinished
+    ? 'Tugadi!'
+    : timerHasActivity
+      ? formatStudyClock(timerDisplaySec)
+      : null;
+
+  const handleTimerChangeMode = (nextMode: StudyTimerMode) => {
+    if (nextMode === timerMode) return;
+    setTimerRunning(false);
+    timerStartRef.current = null;
+    setTimerElapsedMs(0);
+    setTimerFinished(false);
+    setTimerLaps([]);
+    setTimerMode(nextMode);
+  };
+
+  const handleTimerToggleRun = () => {
+    if (timerRunning) {
+      if (timerStartRef.current !== null) {
+        setTimerElapsedMs(Date.now() - timerStartRef.current);
+      }
+      setTimerRunning(false);
+      timerStartRef.current = null;
+      return;
+    }
+    if (timerMode === 'timer' && (timerFinished || timerDisplaySec <= 0)) {
+      setTimerElapsedMs(0);
+      setTimerFinished(false);
+    }
+    setTimerRunning(true);
+  };
+
+  const handleTimerReset = () => {
+    setTimerRunning(false);
+    timerStartRef.current = null;
+    setTimerElapsedMs(0);
+    setTimerFinished(false);
+    setTimerLaps([]);
+    timerTickLockRef.current += 1;
+  };
+
+  const handleTimerSetMinutes = (minutes: number) => {
+    const clamped = Math.max(1, Math.min(600, Math.round(minutes)));
+    setTimerMode('timer');
+    setTimerRunning(false);
+    timerStartRef.current = null;
+    setTimerDurationSec(clamped * 60);
+    setTimerElapsedMs(0);
+    setTimerFinished(false);
+  };
+
+  const handleTimerAddMinutes = (minutes: number) => {
+    const clamped = Math.max(1, Math.min(600, Math.round(minutes)));
+    setTimerMode('timer');
+    if (timerFinished) {
+      setTimerDurationSec(clamped * 60);
+      setTimerElapsedMs(0);
+      setTimerFinished(false);
+      return;
+    }
+    setTimerDurationSec((prev) => Math.min(600 * 60, prev + clamped * 60));
+  };
+
+  const handleTimerAddLap = () => {
+    if (timerMode !== 'stopwatch' || timerDisplaySec <= 0) return;
+    setTimerLaps((prev) => [timerDisplaySec, ...prev].slice(0, 30));
+  };
+
   const activeDestination: SidebarDestination =
     activeScreen === 'mashq' ? mashqSubTab : activeScreen;
 
@@ -822,17 +943,10 @@ export default function App() {
     trackChallenges.some((c) => c.id === id)
   ).length;
 
-  const activeTrackLockedUntil = examLockedUntil[activeTrack] ?? 0;
-  const isTrackExamLocked = isExamScopeLocked(activeTrackLockedUntil, nowMs);
-  const trackUsedAttempts = isTrackExamLocked
-    ? MAX_EXAM_ATTEMPTS
-    : (examAttempts[activeTrack] ?? 0);
-  const remainingAttemptsForTrack = isTrackExamLocked
-    ? 0
-    : Math.max(0, MAX_EXAM_ATTEMPTS - trackUsedAttempts);
-  const trackLockCountdownText = isTrackExamLocked
-    ? formatRemainingCountdown(activeTrackLockedUntil, nowMs)
-    : undefined;
+  const isTrackExamLocked = false;
+  const trackUsedAttempts = examAttempts[activeTrack] ?? 0;
+  const remainingAttemptsForTrack = MAX_EXAM_ATTEMPTS;
+  const trackLockCountdownText = undefined;
 
   const literacyStats = {
     videos: videoLessons.filter((v) => v.category === 'literacy').length,
@@ -949,7 +1063,7 @@ export default function App() {
             className="text-base sm:text-lg font-bold tracking-tight text-white whitespace-nowrap truncate cursor-pointer"
             style={{ fontFamily: 'var(--font-display)' }}
           >
-            BilimKod
+            iStudy IT Kurslar
           </button>
         </div>
       </header>
@@ -972,25 +1086,45 @@ export default function App() {
             <span>Menyu</span>
           </button>
 
-          <button
-            type="button"
-            onClick={() => (authUser ? setCornerMenuOpen(true) : setAuthModalOpen(true))}
-            className="min-h-[34px] inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-slate-700 dark:text-slate-200 hover:text-slate-950 dark:hover:text-white bg-slate-100 dark:bg-slate-800 hover:bg-slate-200/80 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            {authUser ? (
-              <>
-                <UserCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                <span className="max-w-[100px] sm:max-w-[140px] truncate">
-                  {profileDisplayName || authUser.displayName || 'Akkaunt'}
-                </span>
-              </>
-            ) : (
-              <>
-                <LogIn className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 shrink-0" />
-                <span>Kirish</span>
-              </>
-            )}
-          </button>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              aria-label="Sekundomer va taymerni ochish"
+              onClick={() => setTimerOpen(true)}
+              className={`min-h-[34px] inline-flex items-center gap-1.5 px-2.5 py-1 text-xs rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                timerFinished
+                  ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border-emerald-300 dark:border-emerald-700 font-semibold'
+                  : timerRunning
+                    ? isProg
+                      ? 'bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border-indigo-200 dark:border-indigo-700 font-mono font-semibold tabular-nums'
+                      : 'bg-sky-50 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300 border-sky-200 dark:border-sky-700 font-mono font-semibold tabular-nums'
+                    : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:text-slate-950 dark:hover:text-white hover:bg-slate-200/80 dark:hover:bg-slate-700 border-slate-200 dark:border-slate-700 font-medium'
+              }`}
+            >
+              <Timer className="w-3.5 h-3.5 shrink-0" />
+              <span>{timerBadgeText || 'Sekundomer'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => (authUser ? setCornerMenuOpen(true) : setAuthModalOpen(true))}
+              className="min-h-[34px] inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-slate-700 dark:text-slate-200 hover:text-slate-950 dark:hover:text-white bg-slate-100 dark:bg-slate-800 hover:bg-slate-200/80 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              {authUser ? (
+                <>
+                  <UserCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                  <span className="max-w-[84px] sm:max-w-[140px] truncate">
+                    {profileDisplayName || authUser.displayName || 'Akkaunt'}
+                  </span>
+                </>
+              ) : (
+                <>
+                  <LogIn className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 shrink-0" />
+                  <span>Kirish</span>
+                </>
+              )}
+            </button>
+          </div>
         </div>
       </div>
 
@@ -1035,6 +1169,8 @@ export default function App() {
         isAuthenticated={Boolean(authUser)}
         onOpenAuth={() => setAuthModalOpen(true)}
         onSignOut={() => void handleSignOutUser()}
+        onOpenTimer={() => setTimerOpen(true)}
+        timerStatusText={timerBadgeText}
         open={cornerMenuOpen}
         onClose={() => setCornerMenuOpen(false)}
       />
@@ -1060,7 +1196,7 @@ export default function App() {
                           isProg ? 'text-indigo-400' : 'text-sky-400'
                         }`}
                       >
-                        BilimKod · murodillayev_dev
+                        iStudy IT Kurslar
                       </p>
                       <h1 className="text-2xl sm:text-4xl lg:text-5xl font-bold tracking-tight text-white leading-[1.15] text-balance mb-3.5 sm:mb-4">
                         {isProg
@@ -1069,8 +1205,8 @@ export default function App() {
                       </h1>
                       <p className="text-sm sm:text-base text-slate-300 leading-relaxed mb-6 max-w-xl">
                         {isProg
-                          ? '0 va 1 tili, algoritmlar, sikl va massiv masalalari, fikr beruvchi AI Ustoz hamda tezkor rasm sertifikat.'
-                          : 'Kompyuter arxitekturasi, fayl tizimlari, Excel formulalari, kiberxavfsizlik, AI Ustoz va rasmiy rasm sertifikat.'}
+                          ? '0 va 1 tili, algoritmlar, sikl va massiv masalalari, fikr beruvchi AI Ustoz hamda tezkor IT sertifikat.'
+                          : 'Kompyuter arxitekturasi, fayl tizimlari, Excel formulalari, kiberxavfsizlik, AI Ustoz va rasmiy IT sertifikat.'}
                       </p>
 
                       <div className="flex flex-col sm:flex-row sm:items-center gap-3">
@@ -1151,15 +1287,11 @@ export default function App() {
                       </div>
                     </div>
                     <div>
-                      <div className="text-xl sm:text-2xl font-bold font-mono tabular-nums text-white">
-                        {isTrackExamLocked
-                          ? trackLockCountdownText
-                          : `${remainingAttemptsForTrack} / ${MAX_EXAM_ATTEMPTS}`}
+                      <div className="text-xl sm:text-2xl font-bold font-mono tabular-nums text-emerald-400">
+                        Cheksiz
                       </div>
                       <div className="text-xs sm:text-sm text-slate-400 mt-0.5">
-                        {isTrackExamLocked
-                          ? '24 soatlik blok'
-                          : 'Imtihon imkoniyati'}
+                        Imtihon imkoniyati
                       </div>
                     </div>
                   </div>
@@ -1175,7 +1307,7 @@ export default function App() {
                         O‘quv yo‘nalishi
                       </h2>
                       <p className="text-xs text-slate-500 dark:text-slate-400">
-                        Yo‘nalishni tanlang — alohida darslar va 3 martalik imtihon
+                        Yo‘nalishni tanlang — alohida darslar va cheksiz urinishli imtihon
                       </p>
                     </div>
 
@@ -1380,29 +1512,21 @@ export default function App() {
                       type="button"
                       onClick={() => navigateDestination('imtihon')}
                       className={`w-full text-left p-3.5 sm:p-4 rounded-xl border transition-colors cursor-pointer flex items-center justify-between gap-3 ${
-                        isTrackExamLocked
-                          ? 'bg-rose-950 text-white border-rose-800 hover:bg-rose-900'
-                          : isProg
-                            ? 'bg-indigo-600 text-white border-indigo-600 hover:bg-indigo-500'
-                            : 'bg-slate-900 dark:bg-sky-500 text-white dark:text-slate-950 border-slate-900 dark:border-sky-500 hover:bg-slate-800 dark:hover:bg-sky-400'
+                        isProg
+                          ? 'bg-indigo-600 text-white border-indigo-600 hover:bg-indigo-500'
+                          : 'bg-slate-900 dark:bg-sky-500 text-white dark:text-slate-950 border-slate-900 dark:border-sky-500 hover:bg-slate-800 dark:hover:bg-sky-400'
                       }`}
                     >
                       <div className="flex items-center gap-3 min-w-0">
                         <div className="w-9 h-9 rounded-lg bg-white/15 dark:bg-slate-950/15 flex items-center justify-center shrink-0">
-                          {isTrackExamLocked ? (
-                            <Lock className="w-4 h-4 text-rose-300" />
-                          ) : (
-                            <ClipboardCheck className="w-4 h-4" />
-                          )}
+                          <ClipboardCheck className="w-4 h-4" />
                         </div>
                         <div className="min-w-0">
                           <div className="text-[13px] sm:text-sm font-semibold truncate">
-                            Imtihon imkoniyatini tekshirish ({trackExamQuestions.length} savol)
+                            Yakuniy imtihon ({trackExamQuestions.length} savol)
                           </div>
                           <div className="text-[11px] sm:text-xs opacity-90 mt-0.5 font-mono tabular-nums truncate">
-                            {isTrackExamLocked
-                              ? `3 marta yiqilgan · ${trackLockCountdownText}`
-                              : `Imkoniyat: ${remainingAttemptsForTrack} / ${MAX_EXAM_ATTEMPTS} · O‘tish: 75%+`}
+                            Urinish: Cheksiz · O‘tish: 100% ({trackExamQuestions.length}/{trackExamQuestions.length})
                           </div>
                         </div>
                       </div>
@@ -1564,7 +1688,12 @@ export default function App() {
                   />
                 )}
                 {mashqSubTab === 'aiustoz' && (
-                  <AiTutorSection activeTrack={activeTrack} onSelectTrack={handleSelectTrack} />
+                  <AiTutorSection
+                    activeTrack={activeTrack}
+                    onSelectTrack={handleSelectTrack}
+                    certificates={issuedCertificates}
+                    onUpdateCertificate={handlePatchCertificate}
+                  />
                 )}
                 {mashqSubTab === 'bilasizmi' && (
                   <DidYouKnowSection
@@ -1585,7 +1714,12 @@ export default function App() {
 
             {/* Screen 4b: Dedicated AI Ustoz */}
             {activeScreen === 'aiustoz' && (
-              <AiTutorSection activeTrack={activeTrack} onSelectTrack={handleSelectTrack} />
+              <AiTutorSection
+                activeTrack={activeTrack}
+                onSelectTrack={handleSelectTrack}
+                certificates={issuedCertificates}
+                onUpdateCertificate={handlePatchCertificate}
+              />
             )}
 
             {/* Screen 5: Yakuniy imtihon */}
@@ -1649,9 +1783,34 @@ export default function App() {
 
         {/* Minimal Footer */}
         <footer className="bg-slate-950 text-slate-500 border-t border-slate-800/80 py-4 text-center text-xs px-4">
-          <p>© {new Date().getFullYear()} BilimKod · murodillayev_dev</p>
+          <p>© {new Date().getFullYear()} iStudy IT Kurslar</p>
         </footer>
       </div>
+
+      {/* Study Timer / Stopwatch Modal (only mounted when open to save RAM) */}
+      {timerOpen && (
+        <Suspense fallback={null}>
+          <StudyTimerModal
+            open={timerOpen}
+            onClose={() => setTimerOpen(false)}
+            mode={timerMode}
+            onChangeMode={handleTimerChangeMode}
+            running={timerRunning}
+            finished={timerFinished}
+            displaySeconds={timerDisplaySec}
+            durationSeconds={timerDurationSec}
+            soundEnabled={timerSoundEnabled}
+            onToggleSound={() => setTimerSoundEnabled((p) => !p)}
+            laps={timerLaps}
+            onToggleRun={handleTimerToggleRun}
+            onReset={handleTimerReset}
+            onSetMinutes={handleTimerSetMinutes}
+            onAddMinutes={handleTimerAddMinutes}
+            onAddLap={handleTimerAddLap}
+            isProg={isProg}
+          />
+        </Suspense>
+      )}
 
       {/* Login / Register Modal (only mounted when open to save RAM) */}
       {authModalOpen && (

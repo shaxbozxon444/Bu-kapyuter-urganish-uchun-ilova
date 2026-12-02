@@ -1595,7 +1595,7 @@ export const VIDEO_LESSONS: VideoLessonItem[] = [
         subtitle: 'Brauzerga sayt nomini kiritganingizda ko‘rinmas pochtachi ishga tushadi.',
         durationSec: 9,
         visualKind: 'hook',
-        highlightText: 'murodillayev.dev → ?',
+        highlightText: 'istudy.uz → ?',
       },
       {
         label: 'Telefon kitobi',

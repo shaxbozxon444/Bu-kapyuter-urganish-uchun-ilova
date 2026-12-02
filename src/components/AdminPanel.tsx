@@ -4,25 +4,28 @@ import {
   Award,
   BookA,
   BookOpen,
+  Bot,
   CheckCircle2,
   ClipboardList,
-  Clock,
   Download,
+  Eye,
   HelpCircle,
   LayoutDashboard,
-  Lock,
+  Loader2,
   Moon,
   Pencil,
   Plus,
   RotateCcw,
   Search,
   Settings,
+  SlidersHorizontal,
+  Sparkles,
   Sun,
   Trash2,
   Trophy,
-  Unlock,
   Users,
   Video,
+  Wand2,
   X,
   XCircle,
 } from 'lucide-react';
@@ -37,12 +40,16 @@ import type {
   VideoVisualType,
 } from '../data/curriculum';
 import type { UserProfileDoc } from '../services/firestoreService';
+import { requestAiCertificateAssistant } from '../utils/aiCertificateHelper';
 import {
-  EXAM_SCOPE_LABELS,
-  formatRemainingCountdown,
-  formatUnlockClock,
-  isExamScopeLocked,
-} from '../utils/examCooldown';
+  getCertificateTemplateConfig,
+  renderCertificateImage,
+  resetCertificateTemplateConfig,
+  saveCertificateTemplateConfig,
+  type CertificateAccentTheme,
+  type CertificateTemplateConfig,
+} from '../utils/certificateCanvas';
+import { EXAM_SCOPE_LABELS } from '../utils/examCooldown';
 import { CertificatePreviewModal } from './CertificatePreviewModal';
 import type { ExamAttemptRecord, ExamScope } from './FinalExamSection';
 
@@ -138,9 +145,7 @@ export function AdminPanel({
   examResults,
   issuedCertificates,
   examAttempts,
-  examLockedUntil,
   cloudUsers = [],
-  maxAttempts,
   isDark,
   onToggleTheme,
   onSaveVideoLessons,
@@ -162,33 +167,63 @@ export function AdminPanel({
   const [confirmReset, setConfirmReset] = useState(false);
   const [confirmClearResults, setConfirmClearResults] = useState(false);
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | number | null>(null);
-  const [nowMs, setNowMs] = useState(() => Date.now());
 
   const scopesOrder: ExamScope[] = ['literacy', 'programming', 'all'];
-  const hasLocalLock = scopesOrder.some((s) => isExamScopeLocked(examLockedUntil[s], nowMs));
-  const hasCloudLock = cloudUsers.some((u) =>
-    scopesOrder.some((s) => isExamScopeLocked(u.examLockedUntil?.[s], nowMs))
-  );
 
-  useEffect(() => {
-    if (!hasLocalLock && !hasCloudLock) return;
-    const t = window.setInterval(() => setNowMs(Date.now()), 1000);
-    return () => window.clearInterval(t);
-  }, [hasLocalLock, hasCloudLock]);
-
-  const localLockedScopes = scopesOrder.filter((s) => isExamScopeLocked(examLockedUntil[s], nowMs));
-  const lockedCloudUsers = cloudUsers.filter((u) =>
-    scopesOrder.some(
-      (s) =>
-        isExamScopeLocked(u.examLockedUntil?.[s], nowMs) || (u.examAttempts?.[s] ?? 0) >= maxAttempts
-    )
-  );
-
-  // Certificate issue & preview state
+  // Certificate issue, edit, template & preview state
   const [certIssueAttempt, setCertIssueAttempt] = useState<ExamAttemptRecord | null>(null);
   const [certStudentName, setCertStudentName] = useState('');
-  const [certIssuerName, setCertIssuerName] = useState('BilimKod · murodillayev_dev');
+  const [certIssuerName, setCertIssuerName] = useState(
+    () => getCertificateTemplateConfig().issuerName || 'iStudy IT Kurslar'
+  );
   const [previewCertificate, setPreviewCertificate] = useState<CertificateRecord | null>(null);
+  const [certTemplate, setCertTemplate] = useState<CertificateTemplateConfig>(() =>
+    getCertificateTemplateConfig()
+  );
+  const [certTemplatePreviewUrl, setCertTemplatePreviewUrl] = useState<string | null>(null);
+  const [certTemplateSaved, setCertTemplateSaved] = useState(false);
+  const [editingCertificate, setEditingCertificate] = useState<CertificateRecord | null>(null);
+  const [editCertForm, setEditCertForm] = useState({
+    studentName: '',
+    trackTitle: '',
+    gradeLabel: '',
+    issuerName: '',
+    aiNote: '',
+  });
+  const [aiCertPrompt, setAiCertPrompt] = useState('');
+  const [aiCertLoading, setAiCertLoading] = useState(false);
+  const [aiCertReply, setAiCertReply] = useState<string | null>(null);
+  const [aiCertError, setAiCertError] = useState<string | null>(null);
+
+  useEffect(() => {
+    saveCertificateTemplateConfig(certTemplate);
+  }, [certTemplate]);
+
+  useEffect(() => {
+    if (activeTab !== 'certificates') return;
+    let active = true;
+    const sampleCert: CertificateRecord = issuedCertificates[0] ?? {
+      id: 'IT-2026-2020',
+      attemptId: 'sample',
+      studentName: 'Jasur Aliyev',
+      scope: 'programming',
+      trackTitle: 'IT Dasturlash asoslari',
+      score: 20,
+      total: 20,
+      percentage: 100,
+      gradeLabel: 'A’lo natija · 100%',
+      issuedAt: new Date().toISOString(),
+      issuerName: certTemplate.issuerName || 'iStudy IT Kurslar',
+      aiNote: 'O‘quvchi algoritmlar, shartlar va sikllarni 100% aniqlikda o‘zlashtirdi.',
+      hasPhoto: false,
+    };
+    void renderCertificateImage(sampleCert, certTemplate).then((url) => {
+      if (active) setCertTemplatePreviewUrl(url);
+    });
+    return () => {
+      active = false;
+    };
+  }, [activeTab, certTemplate, issuedCertificates]);
 
   // Lesson modal state
   const [lessonModalOpen, setLessonModalOpen] = useState(false);
@@ -322,9 +357,7 @@ export function AdminPanel({
 
   // --- Certificate Helpers ---
   const isResultPassed = (r: ExamAttemptRecord) =>
-    typeof r.passed === 'boolean'
-      ? r.passed
-      : r.tier !== 'retry' && r.total > 0 && r.score / r.total >= 0.75;
+    r.total > 0 && r.score === r.total;
 
   const findExistingCertificate = (attemptId: string) =>
     issuedCertificates.find((c) => c.attemptId === attemptId);
@@ -337,7 +370,7 @@ export function AdminPanel({
     }
     setCertIssueAttempt(attempt);
     setCertStudentName(attempt.studentName);
-    setCertIssuerName('BilimKod · murodillayev_dev');
+    setCertIssuerName('iStudy IT Kurslar');
   };
 
   const handleConfirmIssueCertificate = (e: React.FormEvent) => {
@@ -378,7 +411,7 @@ export function AdminPanel({
       percentage: pct,
       gradeLabel,
       issuedAt: new Date().toISOString(),
-      issuerName: certIssuerName.trim() || 'murodillayev_dev',
+      issuerName: certIssuerName.trim() || 'iStudy IT Kurslar',
     };
     onSaveCertificates([created, ...issuedCertificates]);
     setCertIssueAttempt(null);
@@ -388,6 +421,89 @@ export function AdminPanel({
   const deleteCertificate = (id: string) => {
     onSaveCertificates(issuedCertificates.filter((c) => c.id !== id));
     setDeleteConfirmId(null);
+  };
+
+  const openEditCertificate = (cert: CertificateRecord) => {
+    setEditingCertificate(cert);
+    setEditCertForm({
+      studentName: cert.studentName,
+      trackTitle: cert.trackTitle,
+      gradeLabel: cert.gradeLabel,
+      issuerName: cert.issuerName,
+      aiNote: cert.aiNote || '',
+    });
+  };
+
+  const handleSaveEditedCertificate = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingCertificate) return;
+    const updatedCert: CertificateRecord = {
+      ...editingCertificate,
+      studentName: editCertForm.studentName.trim() || editingCertificate.studentName,
+      trackTitle: editCertForm.trackTitle.trim() || editingCertificate.trackTitle,
+      gradeLabel: editCertForm.gradeLabel.trim() || editingCertificate.gradeLabel,
+      issuerName: editCertForm.issuerName.trim() || editingCertificate.issuerName,
+      aiNote: editCertForm.aiNote.trim() ? editCertForm.aiNote.trim() : undefined,
+      hasPhoto: false,
+    };
+    onSaveCertificates(
+      issuedCertificates.map((c) => (c.id === updatedCert.id ? updatedCert : c))
+    );
+    setEditingCertificate(null);
+    setPreviewCertificate(updatedCert);
+  };
+
+  const handleSaveCertTemplate = () => {
+    saveCertificateTemplateConfig(certTemplate);
+    setCertIssuerName(certTemplate.issuerName || 'iStudy IT Kurslar');
+    setCertTemplateSaved(true);
+    window.setTimeout(() => setCertTemplateSaved(false), 2500);
+  };
+
+  const handleResetCertTemplate = () => {
+    const reset = resetCertificateTemplateConfig();
+    setCertTemplate(reset);
+    setCertIssuerName(reset.issuerName);
+    setCertTemplateSaved(true);
+    window.setTimeout(() => setCertTemplateSaved(false), 2500);
+  };
+
+  const handleRunAiCertAssistant = async (promptOverride?: string) => {
+    const instruction = (promptOverride ?? aiCertPrompt).trim();
+    if (!instruction || aiCertLoading) return;
+    setAiCertLoading(true);
+    setAiCertError(null);
+    setAiCertReply(null);
+
+    try {
+      const result = await requestAiCertificateAssistant({
+        instruction,
+        currentTemplate: certTemplate,
+        certificates: issuedCertificates,
+        onUpdateCertificate: (certId, patch) => {
+          onSaveCertificates(
+            issuedCertificates.map((c) => (c.id === certId ? { ...c, ...patch } : c))
+          );
+        },
+      });
+      if (result.templateChanged) {
+        setCertTemplate(result.nextTemplate);
+        setCertIssuerName(result.nextTemplate.issuerName || 'iStudy IT Kurslar');
+      }
+      if (result.previewImageUrl) {
+        setCertTemplatePreviewUrl(result.previewImageUrl);
+      }
+      setAiCertReply(result.reply);
+      if (!promptOverride) {
+        setAiCertPrompt('');
+      }
+    } catch (err) {
+      setAiCertError(
+        err instanceof Error ? err.message : 'AI sertifikat muharriri bilan xatolik yuz berdi.'
+      );
+    } finally {
+      setAiCertLoading(false);
+    }
   };
 
   // --- Export Helpers ---
@@ -415,7 +531,7 @@ export function AdminPanel({
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = 'murodillayev_dev_natijalar.csv';
+    a.download = 'istudy_it_kurslar_natijalar.csv';
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -436,7 +552,7 @@ export function AdminPanel({
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = 'murodillayev_dev_zaxira.json';
+    a.download = 'istudy_it_kurslar_zaxira.json';
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -451,7 +567,7 @@ export function AdminPanel({
         )
       : 0;
   const passedCount = examResults.filter(
-    (r) => r.tier === 'perfect' || r.tier === 'great' || r.tier === 'average'
+    (r) => r.total > 0 && r.score === r.total
   ).length;
 
   // --- Lesson Handlers ---
@@ -962,9 +1078,9 @@ export function AdminPanel({
               className="text-lg font-bold tracking-tight text-white"
               style={{ fontFamily: 'var(--font-display)' }}
             >
-              BilimKod
+              iStudy IT Kurslar
             </div>
-            <div className="text-xs text-slate-400">murodillayev_dev · Admin panel</div>
+            <div className="text-xs text-slate-400">Admin panel</div>
           </div>
         </div>
 
@@ -1138,52 +1254,6 @@ export function AdminPanel({
                   </div>
                 </div>
               </div>
-
-              {(localLockedScopes.length > 0 || lockedCloudUsers.length > 0) && (
-                <div className="bg-rose-50 dark:bg-rose-950/35 border border-rose-200 dark:border-rose-800/80 rounded-xl p-5 space-y-3">
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                    <div className="flex items-start gap-3">
-                      <div className="w-10 h-10 rounded-xl bg-rose-100 dark:bg-rose-900/60 text-rose-700 dark:text-rose-300 flex items-center justify-center shrink-0">
-                        <Lock className="w-5 h-5" />
-                      </div>
-                      <div>
-                        <h2 className="text-sm sm:text-base font-bold text-rose-950 dark:text-rose-100">
-                          24 soatga bloklangan imtihonlar aniqlandi
-                        </h2>
-                        <p className="text-xs text-rose-800 dark:text-rose-200/90 mt-0.5">
-                          3 marta yiqilgan o‘quvchilar uchun imtihonni shu yerdan darhol ochishingiz mumkin.
-                        </p>
-                      </div>
-                    </div>
-
-                    <button
-                      type="button"
-                      onClick={() => handleTabChange('results')}
-                      className="min-h-[40px] px-3.5 py-2 text-xs font-semibold text-white bg-rose-600 hover:bg-rose-700 rounded-lg whitespace-nowrap shrink-0 cursor-pointer self-start sm:self-auto"
-                    >
-                      Bloklarni boshqarish →
-                    </button>
-                  </div>
-
-                  {localLockedScopes.length > 0 && (
-                    <div className="flex flex-wrap gap-2 pt-1">
-                      {localLockedScopes.map((scope) => (
-                        <button
-                          key={scope}
-                          type="button"
-                          onClick={() => onResetExamAttempts(scope)}
-                          className="min-h-[40px] inline-flex items-center gap-2 px-3 py-1.5 text-xs font-semibold text-emerald-900 dark:text-emerald-200 bg-white dark:bg-slate-900 border border-emerald-300 dark:border-emerald-700 hover:bg-emerald-50 rounded-lg cursor-pointer"
-                        >
-                          <Unlock className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                          <span>
-                            {EXAM_SCOPE_LABELS[scope]} ({formatRemainingCountdown(examLockedUntil[scope], nowMs)}) — Ochish
-                          </span>
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              )}
 
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
                 <div className="lg:col-span-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-3">
@@ -2023,83 +2093,48 @@ export function AdminPanel({
                 )}
               </div>
 
-              {/* 24-Hour Lock & Exam Attempts Control */}
+              {/* Unlimited Exam Mode Statistics */}
               <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-5 space-y-4">
                 <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
                   <div>
                     <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white">
-                      Imtihon imkoniyatlari va 24 soatlik blok nazorati
+                      Imtihon statistikasi va urinishlar (Cheksiz rejim)
                     </h2>
                     <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                      3 marta yiqilganda imtihon 24 soatga yopiladi. Admin istalgan vaqtda blokni ochishi mumkin.
+                      O‘quvchilar imtihonni xohlagancha qayta topshirishi mumkin. Sertifikat uchun 100% (20/20) natija talab etiladi.
                     </p>
                   </div>
                   <button
                     type="button"
                     onClick={() => onResetExamAttempts()}
-                    className="min-h-[42px] inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer self-start lg:self-auto"
+                    className="min-h-[40px] inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer self-start lg:self-auto"
                   >
-                    <Unlock className="w-3.5 h-3.5 shrink-0" />
-                    <span>Barcha imtihonlarni ochish (3/3)</span>
+                    <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+                    <span>Hisoblagichni nolga tushirish</span>
                   </button>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   {scopesOrder.map((scope) => {
-                    const lockedUntil = examLockedUntil[scope] ?? 0;
-                    const locked = isExamScopeLocked(lockedUntil, nowMs);
-                    const used = locked ? maxAttempts : (examAttempts[scope] ?? 0);
-                    const left = locked ? 0 : Math.max(0, maxAttempts - used);
+                    const used = examAttempts[scope] ?? 0;
                     return (
                       <div
                         key={scope}
-                        className={`p-3.5 rounded-xl border flex flex-col justify-between gap-3 ${
-                          locked
-                            ? 'bg-rose-50/70 dark:bg-rose-950/30 border-rose-200 dark:border-rose-800'
-                            : 'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800'
-                        }`}
+                        className="p-3.5 rounded-xl border bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800 flex flex-col justify-between gap-2"
                       >
-                        <div>
-                          <div className="text-xs font-semibold text-slate-900 dark:text-white">
-                            {EXAM_SCOPE_LABELS[scope]}
-                          </div>
-                          {locked ? (
-                            <div className="mt-1 space-y-0.5">
-                              <div className="inline-flex items-center gap-1 text-xs font-bold text-rose-700 dark:text-rose-400">
-                                <Clock className="w-3.5 h-3.5" />
-                                <span>24 soatlik blokda</span>
-                              </div>
-                              <div className="text-sm font-mono font-bold tabular-nums text-rose-800 dark:text-rose-300">
-                                {formatRemainingCountdown(lockedUntil, nowMs)}
-                              </div>
-                              <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                                Ochiladi: {formatUnlockClock(lockedUntil)}
-                              </div>
-                            </div>
-                          ) : (
-                            <div className="mt-1 text-xs font-mono tabular-nums text-slate-600 dark:text-slate-300">
-                              Qolgan: {left}/{maxAttempts} · Ishlatilgan: {used}
-                            </div>
-                          )}
+                        <div className="text-xs font-semibold text-slate-900 dark:text-white">
+                          {EXAM_SCOPE_LABELS[scope]}
                         </div>
-
-                        {(locked || used > 0) && (
-                          <button
-                            type="button"
-                            onClick={() => onResetExamAttempts(scope)}
-                            className="w-full min-h-[38px] inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg transition-colors cursor-pointer"
-                          >
-                            <Unlock className="w-3.5 h-3.5" />
-                            <span>{locked ? '24 soatlik blokni ochish' : 'Urinishlarni tiklash'}</span>
-                          </button>
-                        )}
+                        <div className="text-xs font-mono tabular-nums text-emerald-700 dark:text-emerald-400">
+                          Cheksiz · {used} ta urinilgan
+                        </div>
                       </div>
                     );
                   })}
                 </div>
               </div>
 
-              {/* Cloud Students 24h Lock Management (for Firebase Admin) */}
+              {/* Cloud Students Exam Stats */}
               {cloudUsers.length > 0 && onUnlockCloudUserExam && (
                 <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
                   <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
@@ -2109,16 +2144,13 @@ export function AdminPanel({
                         Bulutli o‘quvchilar imtihon holati ({cloudUsers.length} ta)
                       </h2>
                     </div>
-                    <span className="text-xs text-slate-500 dark:text-slate-400">
-                      Bloklanganlar: {lockedCloudUsers.length} ta
+                    <span className="text-xs text-emerald-700 dark:text-emerald-400 font-semibold">
+                      Cheksiz kirish faol
                     </span>
                   </div>
 
                   <div className="divide-y divide-slate-200 dark:divide-slate-800">
                     {cloudUsers.map((student) => {
-                      const studentLockedScopes = scopesOrder.filter((s) =>
-                        isExamScopeLocked(student.examLockedUntil?.[s], nowMs)
-                      );
                       const hasUsedAny = scopesOrder.some((s) => (student.examAttempts?.[s] ?? 0) > 0);
                       return (
                         <div
@@ -2126,61 +2158,31 @@ export function AdminPanel({
                           className="p-4 sm:px-5 flex flex-col md:flex-row md:items-center justify-between gap-3"
                         >
                           <div className="min-w-0">
-                            <div className="flex flex-wrap items-center gap-2">
-                              <span className="text-sm font-bold text-slate-900 dark:text-white">
-                                {student.displayName}
-                              </span>
-                              {studentLockedScopes.length > 0 && (
-                                <span className="text-xs font-semibold text-rose-600 dark:text-rose-400">
-                                  · 24 soatga bloklangan
-                                </span>
-                              )}
+                            <div className="text-sm font-bold text-slate-900 dark:text-white">
+                              {student.displayName}
                             </div>
                             <div className="text-xs text-slate-500 dark:text-slate-400 truncate">
                               {student.email || student.uid}
                             </div>
                             <div className="mt-1.5 flex flex-wrap gap-3 text-[11px] font-mono tabular-nums text-slate-600 dark:text-slate-300">
-                              {scopesOrder.map((s) => {
-                                const lockTs = student.examLockedUntil?.[s] ?? 0;
-                                const isLk = isExamScopeLocked(lockTs, nowMs);
-                                return (
-                                  <span
-                                    key={s}
-                                    className={isLk ? 'text-rose-600 dark:text-rose-400 font-semibold' : ''}
-                                  >
-                                    {EXAM_SCOPE_LABELS[s]}:{' '}
-                                    {isLk
-                                      ? `Blok (${formatRemainingCountdown(lockTs, nowMs)})`
-                                      : `${student.examAttempts?.[s] ?? 0}/${maxAttempts}`}
-                                  </span>
-                                );
-                              })}
+                              {scopesOrder.map((s) => (
+                                <span key={s}>
+                                  {EXAM_SCOPE_LABELS[s]}: {student.examAttempts?.[s] ?? 0} ta (Cheksiz)
+                                </span>
+                              ))}
                             </div>
                           </div>
 
-                          <div className="flex flex-wrap items-center gap-2 shrink-0">
-                            {studentLockedScopes.map((s) => (
-                              <button
-                                key={s}
-                                type="button"
-                                onClick={() => onUnlockCloudUserExam(student, s)}
-                                className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg cursor-pointer"
-                              >
-                                <Unlock className="w-3.5 h-3.5" />
-                                <span>{EXAM_SCOPE_LABELS[s]} ochish</span>
-                              </button>
-                            ))}
-                            {hasUsedAny && (
-                              <button
-                                type="button"
-                                onClick={() => onUnlockCloudUserExam(student)}
-                                className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-800 dark:text-slate-100 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg cursor-pointer"
-                              >
-                                <RotateCcw className="w-3.5 h-3.5" />
-                                <span>Barchasini tiklash</span>
-                              </button>
-                            )}
-                          </div>
+                          {hasUsedAny && (
+                            <button
+                              type="button"
+                              onClick={() => onUnlockCloudUserExam(student)}
+                              className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-800 dark:text-slate-100 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg cursor-pointer shrink-0"
+                            >
+                              <RotateCcw className="w-3.5 h-3.5" />
+                              <span>Hisoblagichni tozalash</span>
+                            </button>
+                          )}
                         </div>
                       );
                     })}
@@ -2315,12 +2317,295 @@ export function AdminPanel({
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                 <div>
                   <h1 className="text-2xl font-bold text-slate-900 dark:text-white">
-                    Sertifikat chiqarish markazi
+                    Sertifikat chiqarish va tahrirlash markazi
                   </h1>
                   <p className="text-sm text-slate-600 dark:text-slate-400 mt-1">
-                    Faqat yakuniy testdan muvaffaqiyatli o‘tgan (kamida 75%) o‘quvchilar uchun rasmiy
-                    sertifikat tayyorlang, PNG yoki PDF shaklida chiqaring.
+                    Sertifikat matnlarini to‘g‘irlang, keraksiz bo‘limlarni olib tashlang yoki AI
+                    yordamchi orqali bitta buyruq bilan sozlang.
                   </p>
+                </div>
+              </div>
+
+              {/* AI Certificate Assistant Bar */}
+              <div className="bg-emerald-50/70 dark:bg-emerald-950/25 border border-emerald-200 dark:border-emerald-800/70 rounded-xl p-4 sm:p-5 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Sparkles className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
+                    <h2 className="text-sm sm:text-base font-bold text-emerald-950 dark:text-emerald-100">
+                      AI Sertifikat Yordamchisi
+                    </h2>
+                  </div>
+                  <span className="text-[11px] font-medium text-emerald-800 dark:text-emerald-300">
+                    Shablon va sertifikatlarni avtomatik to‘g‘rilaydi
+                  </span>
+                </div>
+
+                <div className="flex flex-wrap gap-1.5">
+                  {[
+                    'Keraksiz bezaklar va taglavhani olib tashla',
+                    'Rangini yashil qil, muhrga PRO IT deb yoz',
+                    'So‘nggi sertifikatdagi xulosani chiroyli qil',
+                    'Standart holatga qaytar',
+                  ].map((quickPrompt) => (
+                    <button
+                      key={quickPrompt}
+                      type="button"
+                      disabled={aiCertLoading}
+                      onClick={() => void handleRunAiCertAssistant(quickPrompt)}
+                      className="text-[11px] px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-800 hover:border-emerald-500 text-slate-700 dark:text-slate-200 cursor-pointer disabled:opacity-50"
+                    >
+                      {quickPrompt}
+                    </button>
+                  ))}
+                </div>
+
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void handleRunAiCertAssistant();
+                  }}
+                  className="flex flex-col sm:flex-row gap-2"
+                >
+                  <input
+                    type="text"
+                    value={aiCertPrompt}
+                    onChange={(e) => setAiCertPrompt(e.target.value)}
+                    placeholder="AIga buyruq yozing: masalan, «Sertifikatdan AI xulosani olib tashla va rangini ko‘k qil»..."
+                    maxLength={1500}
+                    className="flex-1 min-h-[42px] px-3.5 py-2 text-sm bg-white dark:bg-slate-950 border border-emerald-300 dark:border-emerald-800 rounded-lg text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                  />
+                  <button
+                    type="submit"
+                    disabled={aiCertLoading || !aiCertPrompt.trim()}
+                    className="min-h-[42px] inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs sm:text-sm font-semibold text-white bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    {aiCertLoading ? (
+                      <>
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                        <span>Bajarilmoqda...</span>
+                      </>
+                    ) : (
+                      <>
+                        <Wand2 className="w-4 h-4" />
+                        <span>AI bilan to‘g‘irlash</span>
+                      </>
+                    )}
+                  </button>
+                </form>
+
+                {aiCertReply && (
+                  <div className="p-3 rounded-lg bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-800 text-xs text-slate-800 dark:text-slate-100 flex items-start gap-2">
+                    <Bot className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
+                    <span>{aiCertReply}</span>
+                  </div>
+                )}
+
+                {aiCertError && (
+                  <div className="p-3 rounded-lg bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-xs text-rose-700 dark:text-rose-300">
+                    {aiCertError}
+                  </div>
+                )}
+              </div>
+
+              {/* Certificate Template Customizer & Section Remover */}
+              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-5 space-y-5">
+                <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-200 dark:border-slate-800">
+                  <div className="flex items-center gap-2">
+                    <SlidersHorizontal className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
+                    <h2 className="text-base font-semibold text-slate-900 dark:text-white">
+                      Sertifikatni to‘g‘irlash va keraksiz joylarni olib tashlash
+                    </h2>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={handleResetCertTemplate}
+                      className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg cursor-pointer"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      <span>Standart holat</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleSaveCertTemplate}
+                      className="min-h-[38px] inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg cursor-pointer"
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      <span>{certTemplateSaved ? 'Saqlandi!' : 'O‘zgarishni saqlash'}</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
+                  {/* Left: Text Fields + Visibility Toggles */}
+                  <div className="xl:col-span-7 space-y-4">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                          Platforma / Akademiya nomi
+                        </label>
+                        <input
+                          type="text"
+                          value={certTemplate.brandTitle}
+                          onChange={(e) =>
+                            setCertTemplate((prev) => ({ ...prev, brandTitle: e.target.value }))
+                          }
+                          className="w-full min-h-[40px] px-3 py-1.5 text-sm bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                          Asosiy sarlavha
+                        </label>
+                        <input
+                          type="text"
+                          value={certTemplate.certTitle}
+                          onChange={(e) =>
+                            setCertTemplate((prev) => ({ ...prev, certTitle: e.target.value }))
+                          }
+                          className="w-full min-h-[40px] px-3 py-1.5 text-sm bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg"
+                        />
+                      </div>
+
+                      <div className="sm:col-span-2">
+                        <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                          Taglavha matni
+                        </label>
+                        <input
+                          type="text"
+                          value={certTemplate.subtitle}
+                          onChange={(e) =>
+                            setCertTemplate((prev) => ({ ...prev, subtitle: e.target.value }))
+                          }
+                          className="w-full min-h-[40px] px-3 py-1.5 text-sm bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                          Mas’ul akademiya / Imzo
+                        </label>
+                        <input
+                          type="text"
+                          value={certTemplate.issuerName}
+                          onChange={(e) =>
+                            setCertTemplate((prev) => ({ ...prev, issuerName: e.target.value }))
+                          }
+                          className="w-full min-h-[40px] px-3 py-1.5 text-sm bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg"
+                        />
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-2">
+                        <div>
+                          <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                            Muhr yozuvi
+                          </label>
+                          <input
+                            type="text"
+                            maxLength={14}
+                            value={certTemplate.sealLabel}
+                            onChange={(e) =>
+                              setCertTemplate((prev) => ({ ...prev, sealLabel: e.target.value }))
+                            }
+                            className="w-full min-h-[40px] px-3 py-1.5 text-sm bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                            Rangi
+                          </label>
+                          <select
+                            value={certTemplate.accentTheme}
+                            onChange={(e) =>
+                              setCertTemplate((prev) => ({
+                                ...prev,
+                                accentTheme: e.target.value as CertificateAccentTheme,
+                              }))
+                            }
+                            className="w-full min-h-[40px] px-2.5 py-1.5 text-sm bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg"
+                          >
+                            <option value="auto">Avto (fan bo‘yicha)</option>
+                            <option value="sky">Ko‘k (IT Core)</option>
+                            <option value="indigo">Binafsha (Dasturlash)</option>
+                            <option value="emerald">Yashil (Sertifikat)</option>
+                            <option value="slate">To‘q klassik</option>
+                          </select>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Toggle switches to remove unnecessary sections */}
+                    <div>
+                      <div className="text-xs font-semibold text-slate-700 dark:text-slate-300 mb-2">
+                        Sertifikatdagi qismlar (keraksizini o‘chirib olib tashlang):
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        {(
+                          [
+                            { key: 'showSubtitle', label: 'Taglavha matni' },
+                            { key: 'showTrackBadge', label: 'IT Track kodi ramkasi' },
+                            { key: 'showSkillsBox', label: 'IT ko‘nikmalar ro‘yxati' },
+                            { key: 'showAiNote', label: 'AI baholash xulosasi' },
+                            { key: 'showMetricsBox', label: 'Ball, daraja va ID jadvali' },
+                            { key: 'showSeal', label: 'Markaziy dumaloq muhr' },
+                            { key: 'showFooterInfo', label: 'Sana va mas’ul imzo' },
+                            { key: 'showDecorDots', label: 'Bezak nuqtalari va ichki chiziq' },
+                          ] as const
+                        ).map((item) => {
+                          const enabled = certTemplate[item.key];
+                          return (
+                            <label
+                              key={item.key}
+                              className={`min-h-[40px] px-3 py-2 rounded-lg border text-xs font-medium flex items-center justify-between gap-2 cursor-pointer transition-colors ${
+                                enabled
+                                  ? 'bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-300 dark:border-emerald-800 text-slate-900 dark:text-white'
+                                  : 'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800 text-slate-400 line-through'
+                              }`}
+                            >
+                              <span>{item.label}</span>
+                              <input
+                                type="checkbox"
+                                checked={enabled}
+                                onChange={(e) =>
+                                  setCertTemplate((prev) => ({
+                                    ...prev,
+                                    [item.key]: e.target.checked,
+                                  }))
+                                }
+                                className="w-4 h-4 accent-emerald-600 cursor-pointer"
+                              />
+                            </label>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Right: Live PNG Preview */}
+                  <div className="xl:col-span-5 space-y-2">
+                    <div className="flex items-center justify-between text-xs font-semibold text-slate-500 dark:text-slate-400">
+                      <span className="inline-flex items-center gap-1.5">
+                        <Eye className="w-3.5 h-3.5" />
+                        Jonli ko‘rinish (Namuna)
+                      </span>
+                      <span>PNG 1600×1130</span>
+                    </div>
+                    <div className="rounded-xl overflow-hidden border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-950">
+                      {certTemplatePreviewUrl ? (
+                        <img
+                          src={certTemplatePreviewUrl}
+                          alt="Sertifikat namunasi"
+                          className="w-full h-auto block"
+                        />
+                      ) : (
+                        <div className="py-16 text-center text-xs text-slate-500">
+                          Namuna tayyorlanmoqda...
+                        </div>
+                      )}
+                    </div>
+                  </div>
                 </div>
               </div>
 
@@ -2331,7 +2616,7 @@ export function AdminPanel({
                     Testdan o‘tgan o‘quvchilar ({examResults.filter(isResultPassed).length} ta)
                   </h2>
                   <span className="text-xs text-slate-500 dark:text-slate-400">
-                    O‘tish talabi: ≥ 75% (15+/20)
+                    O‘tish talabi: 100% (20/20)
                   </span>
                 </div>
 
@@ -2339,7 +2624,7 @@ export function AdminPanel({
                   <div className="p-8 text-center space-y-3">
                     <Award className="w-9 h-9 text-slate-400 mx-auto" />
                     <p className="text-sm text-slate-600 dark:text-slate-400 max-w-md mx-auto">
-                      Hozircha testdan o‘tgan o‘quvchi natijasi yo‘q. Imtihondan kamida 75% ball
+                      Hozircha 100% natija bilan o‘tgan o‘quvchi yo‘q. Imtihondan 20/20 (100%) ball
                       to‘plangach, shu yerda «Sertifikat chiqarish» tugmasi paydo bo‘ladi.
                     </p>
                     <button
@@ -2443,6 +2728,15 @@ export function AdminPanel({
                         </div>
 
                         <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => openEditCertificate(cert)}
+                            className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-800 dark:text-slate-100 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg cursor-pointer"
+                          >
+                            <Pencil className="w-3.5 h-3.5 shrink-0" />
+                            <span>Tahrirlash</span>
+                          </button>
+
                           <button
                             type="button"
                             onClick={() => setPreviewCertificate(cert)}
@@ -3308,6 +3602,133 @@ export function AdminPanel({
                 >
                   <Award className="w-4 h-4 shrink-0" />
                   <span>Sertifikat yaratish va ko‘rish</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL 7: EDIT EXISTING CERTIFICATE */}
+      {editingCertificate && (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-end sm:items-center justify-center sm:p-4">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-t-3xl sm:rounded-2xl w-full max-w-md p-5 sm:p-6 pb-[calc(1.5rem+env(safe-area-inset-bottom))]">
+            <div className="flex items-center justify-between gap-4 pb-4 border-b border-slate-200 dark:border-slate-800 mb-5">
+              <h2 className="text-lg font-bold text-slate-900 dark:text-white">
+                Sertifikatni tahrirlash · {editingCertificate.id}
+              </h2>
+              <button
+                type="button"
+                aria-label="Yopish"
+                onClick={() => setEditingCertificate(null)}
+                className="min-h-[44px] min-w-[44px] -mr-2 flex items-center justify-center text-slate-400 hover:text-slate-700 dark:hover:text-white rounded-lg cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveEditedCertificate} className="space-y-4">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  O‘quvchi F.I.Sh.
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={editCertForm.studentName}
+                  onChange={(e) =>
+                    setEditCertForm((prev) => ({ ...prev, studentName: e.target.value }))
+                  }
+                  className="w-full min-h-[44px] px-3 py-2 text-base sm:text-sm bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  Yo‘nalish nomi
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={editCertForm.trackTitle}
+                  onChange={(e) =>
+                    setEditCertForm((prev) => ({ ...prev, trackTitle: e.target.value }))
+                  }
+                  className="w-full min-h-[44px] px-3 py-2 text-base sm:text-sm bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    Baholash darajasi
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={editCertForm.gradeLabel}
+                    onChange={(e) =>
+                      setEditCertForm((prev) => ({ ...prev, gradeLabel: e.target.value }))
+                    }
+                    className="w-full min-h-[44px] px-3 py-2 text-base sm:text-sm bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    Mas’ul akademiya
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={editCertForm.issuerName}
+                    onChange={(e) =>
+                      setEditCertForm((prev) => ({ ...prev, issuerName: e.target.value }))
+                    }
+                    className="w-full min-h-[44px] px-3 py-2 text-base sm:text-sm bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                    AI / Ustoz izohi (bo‘sh qoldirsangiz olib tashlanadi)
+                  </label>
+                  {editCertForm.aiNote && (
+                    <button
+                      type="button"
+                      onClick={() => setEditCertForm((prev) => ({ ...prev, aiNote: '' }))}
+                      className="text-[11px] font-medium text-rose-600 dark:text-rose-400 cursor-pointer"
+                    >
+                      Olib tashlash
+                    </button>
+                  )}
+                </div>
+                <textarea
+                  rows={2}
+                  value={editCertForm.aiNote}
+                  onChange={(e) =>
+                    setEditCertForm((prev) => ({ ...prev, aiNote: e.target.value }))
+                  }
+                  placeholder="Ixtiyoriy xulosa matni..."
+                  className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                />
+              </div>
+
+              <div className="flex flex-col-reverse sm:flex-row sm:items-center justify-end gap-2.5 pt-4 border-t border-slate-200 dark:border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setEditingCertificate(null)}
+                  className="min-h-[44px] px-4 py-2 text-xs font-medium text-slate-700 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 rounded-lg cursor-pointer"
+                >
+                  Bekor qilish
+                </button>
+                <button
+                  type="submit"
+                  className="min-h-[44px] inline-flex items-center justify-center gap-1.5 px-5 py-2 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg cursor-pointer"
+                >
+                  <CheckCircle2 className="w-4 h-4 shrink-0" />
+                  <span>Saqlash va ko‘rish</span>
                 </button>
               </div>
             </form>

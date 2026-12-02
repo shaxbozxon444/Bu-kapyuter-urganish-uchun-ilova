@@ -35,7 +35,7 @@ export function CertificatePreviewModal({ certificate, onClose }: CertificatePre
     const url = imageUrl || (await renderCertificateImage(certificate));
     const a = document.createElement('a');
     a.href = url;
-    a.download = `BilimKod_Sertifikat_${certificate.id}.png`;
+    a.download = `iStudy_IT_Kurslar_Sertifikat_${certificate.id}.png`;
     a.click();
     setDownloaded(true);
     window.setTimeout(() => setDownloaded(false), 3000);
@@ -46,12 +46,12 @@ export function CertificatePreviewModal({ certificate, onClose }: CertificatePre
     try {
       const res = await fetch(imageUrl);
       const blob = await res.blob();
-      const file = new File([blob], `BilimKod_Sertifikat_${certificate.id}.png`, {
+      const file = new File([blob], `iStudy_IT_Kurslar_Sertifikat_${certificate.id}.png`, {
         type: 'image/png',
       });
       if (navigator.canShare && navigator.canShare({ files: [file] })) {
         await navigator.share({
-          title: `BilimKod Sertifikat — ${certificate.studentName}`,
+          title: `iStudy IT Kurslar Sertifikat — ${certificate.studentName}`,
           text: `${certificate.trackTitle} (${certificate.percentage}%)`,
           files: [file],
         });
@@ -66,14 +66,14 @@ export function CertificatePreviewModal({ certificate, onClose }: CertificatePre
       className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-3 sm:p-6 overflow-y-auto"
       role="dialog"
       aria-modal="true"
-      aria-label="Sertifikat rasmi"
+      aria-label="IT sertifikat"
     >
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl w-full max-w-4xl overflow-hidden shadow-xl my-auto">
         {/* Modal Action Bar */}
         <div className="px-4 sm:px-6 py-3.5 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-white">
             <Award className="w-4 h-4 text-emerald-600 shrink-0" />
-            <span>Rasmiy rasm sertifikat · {certificate.id}</span>
+            <span>Rasmiy IT sertifikat · {certificate.id}</span>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
@@ -90,7 +90,7 @@ export function CertificatePreviewModal({ certificate, onClose }: CertificatePre
               ) : (
                 <>
                   <Download className="w-4 h-4 shrink-0" />
-                  <span>Rasmni yuklash (PNG)</span>
+                  <span>Sertifikatni yuklash (PNG)</span>
                 </>
               )}
             </button>

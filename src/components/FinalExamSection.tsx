@@ -1,27 +1,19 @@
 import { useEffect, useRef, useState } from 'react';
 import {
-  AlertTriangle,
   Award,
   BookOpen,
   Bot,
-  Camera,
   CheckCircle2,
   ChevronRight,
-  Clock,
   Code2,
+  Infinity as InfinityIcon,
   Layers,
-  Lock,
   Monitor,
   RotateCcw,
   User,
   XCircle,
 } from 'lucide-react';
 import type { CertificateRecord, ExamQuestion, LessonCategory } from '../data/curriculum';
-import {
-  formatRemainingCountdown,
-  formatUnlockClock,
-  isExamScopeLocked,
-} from '../utils/examCooldown';
 import { CertificateBuilderModal } from './CertificateBuilderModal';
 import { ConfettiCanvas } from './ConfettiCanvas';
 
@@ -103,25 +95,12 @@ export function FinalExamSection({
   const [selectedOption, setSelectedOption] = useState<number | null>(null);
   const [answers, setAnswers] = useState<AnswerRecord[]>([]);
   const [showReview, setShowReview] = useState(false);
-  const [activeScopeLocked, setActiveScopeLocked] = useState<ExamScope>(activeTrack);
-  const [nowMs, setNowMs] = useState(() => Date.now());
   const [lastAttemptRecord, setLastAttemptRecord] = useState<ExamAttemptRecord | null>(null);
   const [certBuilderOpen, setCertBuilderOpen] = useState(false);
+  const [autoGenerateCert, setAutoGenerateCert] = useState(false);
 
+  const sectionRef = useRef<HTMLElement | null>(null);
   const autoAdvanceTimerRef = useRef<number | null>(null);
-
-  const hasAnyActiveLock =
-    isExamScopeLocked(examLockedUntil.literacy, nowMs) ||
-    isExamScopeLocked(examLockedUntil.programming, nowMs) ||
-    isExamScopeLocked(examLockedUntil.all, nowMs);
-
-  useEffect(() => {
-    if (!hasAnyActiveLock) return;
-    const timer = window.setInterval(() => {
-      setNowMs(Date.now());
-    }, 1000);
-    return () => window.clearInterval(timer);
-  }, [hasAnyActiveLock]);
 
   useEffect(() => {
     if (phase === 'intro') {
@@ -140,6 +119,26 @@ export function FinalExamSection({
     return () => clearTimer();
   }, []);
 
+  useEffect(() => {
+    if (phase !== 'active') return;
+    const el = sectionRef.current;
+    if (!el) return;
+    const top = el.getBoundingClientRect().top + window.scrollY - 72;
+    window.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
+  }, [phase, currentIndex]);
+
+  const QUESTION_STAGE_SLOTS = [
+    { stage: 'justify-start pt-1 sm:pt-2', card: 'w-[94%] sm:w-full max-w-2xl mr-auto ml-0' },
+    { stage: 'justify-center', card: 'w-full max-w-2xl mx-auto' },
+    { stage: 'justify-end pb-2 sm:pb-4', card: 'w-[94%] sm:w-full max-w-2xl ml-auto mr-0' },
+    { stage: 'justify-start pt-12 sm:pt-16 md:pt-20', card: 'w-[94%] sm:w-full max-w-2xl ml-auto mr-0 md:mr-6' },
+    { stage: 'justify-end pb-12 sm:pb-16 md:pb-20', card: 'w-[94%] sm:w-full max-w-2xl mr-auto ml-0 md:ml-6' },
+    { stage: 'justify-start pt-3 sm:pt-6', card: 'w-full max-w-2xl mx-auto' },
+  ] as const;
+
+  const activeSlot = QUESTION_STAGE_SLOTS[currentIndex % QUESTION_STAGE_SLOTS.length];
+
+  const [activeScopeLocked, setActiveScopeLocked] = useState<ExamScope>(activeTrack);
   const currentScope = phase === 'intro' ? examScope : activeScopeLocked;
   const activeQuestions =
     currentScope === 'all' ? questions : questions.filter((q) => q.category === currentScope);
@@ -150,52 +149,24 @@ export function FinalExamSection({
   const litCount = questions.filter((q) => q.category === 'literacy').length;
   const progCount = questions.filter((q) => q.category === 'programming').length;
 
-  const currentLockedUntil = examLockedUntil[currentScope] ?? 0;
-  const isCurrentScopeLocked = isExamScopeLocked(currentLockedUntil, nowMs);
-  const usedAttemptsForScope = isCurrentScopeLocked
-    ? maxAttempts
-    : (examAttempts[currentScope] ?? 0);
-  const remainingAttempts = isCurrentScopeLocked
-    ? 0
-    : Math.max(0, maxAttempts - usedAttemptsForScope);
-
   const getEvaluation = (points: number, total: number) => {
-    const pct = total > 0 ? (points / total) * 100 : 0;
+    const isPerfect = total > 0 && points === total;
 
-    if (total === 20 ? points === 20 : pct === 100) {
+    if (isPerfect) {
       return {
         tier: 'perfect' as const,
-        message: "Tabriklaymiz! Siz imtihondan a'lo darajada O‘TDINGIZ!",
+        message: `Tabriklaymiz! Siz ${total}/${total} (100%) natija bilan imtihondan O‘TDINGIZ!`,
         containerClass: 'bg-emerald-50 border-emerald-300 text-emerald-950',
         badgeText: 'A’lo natija · 100%',
         accentText: 'text-emerald-700',
       };
     }
-    if (total === 20 ? points >= 18 : pct >= 90) {
-      return {
-        tier: 'great' as const,
-        message: "Zo‘r! Natijangiz juda yaxshi, siz bilimlarni ajoyib o‘zlashtirdingiz!",
-        containerClass: 'bg-sky-50 border-sky-300 text-slate-950',
-        badgeText: 'Yaxshi natija',
-        accentText: 'text-sky-700',
-      };
-    }
-    if (total === 20 ? points >= 15 : pct >= 75) {
-      return {
-        tier: 'average' as const,
-        message:
-          "O‘rtacha! Yaxshi harakat, lekin ba'zi mavzularni yana bir bor takrorlab chiqing.",
-        containerClass: 'bg-amber-50 border-amber-300 text-slate-950',
-        badgeText: 'O‘rtacha natija',
-        accentText: 'text-amber-700',
-      };
-    }
+
     return {
       tier: 'retry' as const,
-      message:
-        "Afsuski, natija yetarli emas. Iltimos, darslarni qayta o‘qib, testni QAYTA URINIB ko‘ring!",
+      message: `Natija yetarli emas (${points}/${total}). Sertifikat olish uchun barcha ${total} ta savolga (100%) to‘g‘ri javob berish shart!`,
       containerClass: 'bg-rose-50 border-rose-300 text-slate-950',
-      badgeText: 'Qayta tayyorgarlik tavsiya etiladi',
+      badgeText: `O‘tmadi · ${total}/${total} (100%) talab qilinadi`,
       accentText: 'text-rose-700',
     };
   };
@@ -204,12 +175,6 @@ export function FinalExamSection({
     const questionsForStart =
       scopeToStart === 'all' ? questions : questions.filter((q) => q.category === scopeToStart);
     if (questionsForStart.length === 0) return;
-
-    const lockedUntil = examLockedUntil[scopeToStart] ?? 0;
-    if (isExamScopeLocked(lockedUntil, Date.now())) return;
-
-    const used = examAttempts[scopeToStart] ?? 0;
-    if (used >= maxAttempts) return;
 
     clearTimer();
     onConsumeAttempt(scopeToStart);
@@ -234,11 +199,6 @@ export function FinalExamSection({
     const evalInfo = getEvaluation(finalScore, totalQuestions);
     const passed = evalInfo.tier !== 'retry';
 
-    if (!passed && (examAttempts[activeScopeLocked] ?? 0) >= maxAttempts) {
-      onLockExam24h(activeScopeLocked);
-      setNowMs(Date.now());
-    }
-
     const record: ExamAttemptRecord = {
       id: `exam-${Date.now()}`,
       studentName: studentName.trim() || defaultStudentName || 'Mehmon o‘quvchi',
@@ -258,6 +218,12 @@ export function FinalExamSection({
     setLastAttemptRecord(record);
     onRecordResult(record);
     setPhase('result');
+    if (passed) {
+      setAutoGenerateCert(true);
+      setCertBuilderOpen(true);
+    } else {
+      setAutoGenerateCert(false);
+    }
   };
 
   const advanceQuestion = (latestAnswers?: AnswerRecord[]) => {
@@ -305,28 +271,24 @@ export function FinalExamSection({
   ).length;
 
   const evaluation = getEvaluation(score, totalQuestions);
-  const passThreshold = totalQuestions === 20 ? '15+' : `${Math.ceil(totalQuestions * 0.75)}+`;
-  const isPassed = evaluation.tier !== 'retry';
+  const passThreshold =
+    totalQuestions > 0 ? `${totalQuestions}/${totalQuestions}` : '0/0';
+  const isPassed = totalQuestions > 0 && score === totalQuestions;
 
   const isProgTheme = currentScope === 'programming';
 
-  const scopeAttemptLeft = (scope: ExamScope) => {
-    if (isExamScopeLocked(examLockedUntil[scope], nowMs)) return 0;
-    return Math.max(0, maxAttempts - (examAttempts[scope] ?? 0));
-  };
-
   const renderScopeFooterStatus = (scope: ExamScope) => {
-    const lockedUntil = examLockedUntil[scope] ?? 0;
-    if (isExamScopeLocked(lockedUntil, nowMs)) {
-      return `24s blok · ${formatRemainingCountdown(lockedUntil, nowMs)}`;
-    }
-    return `Imkoniyat: ${scopeAttemptLeft(scope)} / ${maxAttempts}`;
+    const usedCount = examAttempts[scope] ?? 0;
+    return `Cheksiz · ${usedCount} ta urinilgan`;
   };
 
   return (
     <section
+      ref={sectionRef}
       id="imtihon"
-      className={`py-10 md:py-16 text-white min-h-[calc(100vh-8rem)] ${
+      className={`${
+        phase === 'active' ? 'py-4 sm:py-6' : 'py-10 md:py-16'
+      } text-white min-h-[calc(100dvh-5.5rem)] flex flex-col ${
         isProgTheme ? 'bg-slate-950' : 'bg-slate-900'
       }`}
     >
@@ -334,7 +296,11 @@ export function FinalExamSection({
         active={phase === 'result' && totalQuestions > 0 && score === totalQuestions}
       />
 
-      <div className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8">
+      <div
+        className={`w-full max-w-5xl mx-auto px-3 sm:px-6 lg:px-8 ${
+          phase === 'active' ? 'flex-1 flex flex-col' : ''
+        }`}
+      >
         {phase === 'intro' && (
           <div className="bg-slate-800/70 border border-slate-700 rounded-2xl p-6 sm:p-8 md:p-10 text-center">
             <p
@@ -342,7 +308,7 @@ export function FinalExamSection({
                 isProgTheme ? 'text-indigo-400' : 'text-sky-400'
               }`}
             >
-              Yakuniy bilim sinovi · Maksimal {maxAttempts} marta imkoniyat
+              Yakuniy bilim sinovi · Cheksiz imkoniyat
             </p>
             <h2 className="text-2xl sm:text-4xl font-bold tracking-tight text-white text-balance mb-3">
               {examScope === 'literacy'
@@ -353,12 +319,16 @@ export function FinalExamSection({
             </h2>
             <p className="text-sm sm:text-base text-slate-300 max-w-2xl mx-auto leading-relaxed mb-6">
               Savollar murakkablashtirilgan — hisob-kitob, kod tahlili va xavfsizlik ssenariylari
-              beriladi. Har bir yo‘nalish uchun{' '}
-              <span className="font-semibold text-white">jami {maxAttempts} marta</span> imkoniyat
-              ajratilgan.
+              beriladi. Imtihonni{' '}
+              <span className="font-semibold text-white">xohlagancha qayta topshirish mumkin</span>{' '}
+              — sertifikat olish uchun{' '}
+              <span className="font-semibold text-emerald-300">
+                100% ({totalQuestions}/{totalQuestions})
+              </span>{' '}
+              natija shart.
             </p>
 
-            {/* Dedicated Exam Scope Cards with Remaining Attempts */}
+            {/* Dedicated Exam Scope Cards */}
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 max-w-2xl mx-auto mb-7 text-left">
               <button
                 type="button"
@@ -377,11 +347,7 @@ export function FinalExamSection({
                   <div className="text-sm font-bold text-white">Savodxonlik</div>
                   <div className="text-xs text-slate-400 font-mono mt-0.5">{litCount} ta savol</div>
                 </div>
-                <div
-                  className={`mt-2 pt-2 border-t border-slate-700/70 text-[11px] font-mono tabular-nums ${
-                    scopeAttemptLeft('literacy') === 0 ? 'text-rose-400' : 'text-emerald-300'
-                  }`}
-                >
+                <div className="mt-2 pt-2 border-t border-slate-700/70 text-[11px] font-mono tabular-nums text-emerald-300">
                   {renderScopeFooterStatus('literacy')}
                 </div>
               </button>
@@ -403,11 +369,7 @@ export function FinalExamSection({
                   <div className="text-sm font-bold text-white">Dasturlash</div>
                   <div className="text-xs text-slate-400 font-mono mt-0.5">{progCount} ta savol</div>
                 </div>
-                <div
-                  className={`mt-2 pt-2 border-t border-slate-700/70 text-[11px] font-mono tabular-nums ${
-                    scopeAttemptLeft('programming') === 0 ? 'text-rose-400' : 'text-emerald-300'
-                  }`}
-                >
+                <div className="mt-2 pt-2 border-t border-slate-700/70 text-[11px] font-mono tabular-nums text-emerald-300">
                   {renderScopeFooterStatus('programming')}
                 </div>
               </button>
@@ -431,11 +393,7 @@ export function FinalExamSection({
                     {questions.length} ta savol
                   </div>
                 </div>
-                <div
-                  className={`mt-2 pt-2 border-t border-slate-700/70 text-[11px] font-mono tabular-nums ${
-                    scopeAttemptLeft('all') === 0 ? 'text-rose-400' : 'text-emerald-300'
-                  }`}
-                >
+                <div className="mt-2 pt-2 border-t border-slate-700/70 text-[11px] font-mono tabular-nums text-emerald-300">
                   {renderScopeFooterStatus('all')}
                 </div>
               </button>
@@ -459,20 +417,10 @@ export function FinalExamSection({
                 <div className="max-w-2xl mx-auto mb-6 p-4 rounded-xl bg-slate-900/70 border border-slate-700 text-left space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-xs font-semibold text-slate-300">
-                      Imtihon ruxsati va natija tekshiruvi
+                      Imtihon holati va natija tekshiruvi
                     </span>
-                    <span
-                      className={`text-xs font-semibold ${
-                        isCurrentScopeLocked || remainingAttempts === 0
-                          ? 'text-rose-400'
-                          : 'text-emerald-400'
-                      }`}
-                    >
-                      {isCurrentScopeLocked
-                        ? '24 soatlik tanaffus'
-                        : remainingAttempts > 0
-                          ? 'Imtihonga ruxsat bor'
-                          : 'Imkoniyat tugagan'}
+                    <span className="text-xs font-semibold text-emerald-400">
+                      Imtihonga ruxsat bor (Cheksiz)
                     </span>
                   </div>
 
@@ -484,13 +432,10 @@ export function FinalExamSection({
                       </div>
                     </div>
                     <div>
-                      <div className="text-[11px] text-slate-400">Qolgan imkoniyat</div>
-                      <div
-                        className={`text-base font-bold font-mono tabular-nums ${
-                          remainingAttempts === 0 ? 'text-rose-400' : 'text-emerald-400'
-                        }`}
-                      >
-                        {remainingAttempts} / {maxAttempts}
+                      <div className="text-[11px] text-slate-400">Urinish imkoniyati</div>
+                      <div className="text-base font-bold font-mono tabular-nums text-emerald-400 inline-flex items-center gap-1">
+                        <InfinityIcon className="w-4 h-4" />
+                        <span>Cheksiz</span>
                       </div>
                     </div>
                     <div>
@@ -551,78 +496,12 @@ export function FinalExamSection({
               <p className="text-sm text-amber-300">
                 Hozircha bu yo‘nalishda imtihon savollari mavjud emas.
               </p>
-            ) : remainingAttempts <= 0 || isCurrentScopeLocked ? (
-              <div className="max-w-lg mx-auto rounded-xl bg-rose-950/60 border border-rose-700 p-5 text-left space-y-3">
-                <div className="flex items-center gap-2 text-sm font-bold text-rose-300">
-                  <Lock className="w-4 h-4 shrink-0" />
-                  <span>
-                    {isCurrentScopeLocked
-                      ? '3 marta yiqilganingiz sababli imtihon 24 soatdan keyin ochiladi'
-                      : `Bu yo‘nalish uchun 3 ta imkoniyat tugadi (0 / ${maxAttempts})`}
-                  </span>
-                </div>
-
-                {isCurrentScopeLocked && (
-                  <div className="p-3.5 rounded-lg bg-slate-950/70 border border-rose-800/70 flex items-center justify-between gap-3">
-                    <div className="flex items-center gap-2 text-xs text-rose-200">
-                      <Clock className="w-4 h-4 text-rose-400 shrink-0" />
-                      <div>
-                        <div className="font-semibold">Qayta ochilish vaqti</div>
-                        <div className="text-[11px] text-rose-300/80">
-                          {formatUnlockClock(currentLockedUntil)}
-                        </div>
-                      </div>
-                    </div>
-                    <div className="text-lg sm:text-xl font-bold font-mono tabular-nums text-white">
-                      {formatRemainingCountdown(currentLockedUntil, nowMs)}
-                    </div>
-                  </div>
-                )}
-
-                <p className="text-xs sm:text-sm text-rose-100/90 leading-relaxed">
-                  {isCurrentScopeLocked
-                    ? 'Imtihondan 3 marta o‘ta olmaganingiz uchun tizim 24 soatlik tanaffus belgiladi. Bu vaqtda darslarni takrorlang — 24 soatdan keyin avtomatik ochiladi yoki ustoz Admin panel orqali hoziroq ochishi mumkin.'
-                    : `Siz ushbu imtihondan maksimal ${maxAttempts} marta foydalanib bo‘ldingiz. Bilimingizni mustahkamlash uchun darslar va amaliy masalalarga qayting yoki ustozdan (Admin panel orqali) qayta ochishni so‘rang.`}
-                </p>
-
-                <div className="flex flex-wrap gap-2.5 pt-1">
-                  <button
-                    type="button"
-                    onClick={onBackToLessons}
-                    className="min-h-[42px] px-4 py-2 text-xs font-semibold text-white bg-slate-800 hover:bg-slate-700 rounded-lg cursor-pointer"
-                  >
-                    Darslarni takrorlash
-                  </button>
-                  {onGoToChallenges && (
-                    <button
-                      type="button"
-                      onClick={onGoToChallenges}
-                      className="min-h-[42px] px-4 py-2 text-xs font-semibold text-slate-950 bg-amber-400 hover:bg-amber-300 rounded-lg cursor-pointer"
-                    >
-                      Masalalarni yechish
-                    </button>
-                  )}
-                  {onOpenAdmin && (
-                    <button
-                      type="button"
-                      onClick={onOpenAdmin}
-                      className="min-h-[42px] inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-sky-200 bg-slate-900 border border-slate-700 hover:border-sky-400 rounded-lg cursor-pointer"
-                    >
-                      <Lock className="w-3.5 h-3.5" />
-                      <span>Admin orqali ochish</span>
-                    </button>
-                  )}
-                </div>
-              </div>
             ) : (
               <div className="space-y-3">
-                <div className="inline-flex items-center gap-1.5 text-xs text-amber-300">
-                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                  <span>
-                    Boshlash tugmasi bosilganda 1 ta imkoniyat hisoblanadi ({remainingAttempts} ta
-                    qolgan).
-                  </span>
-                </div>
+                <p className="text-xs text-slate-300">
+                  Cheklov yo‘q — xohlagancha urinib ko‘rishingiz mumkin. Sertifikat uchun{' '}
+                  <span className="font-semibold text-emerald-300">100%</span> natija kerak.
+                </p>
                 <div>
                   <button
                     type="button"
@@ -642,88 +521,94 @@ export function FinalExamSection({
         )}
 
         {phase === 'active' && currentQuestion && (
-          <div className="bg-white dark:bg-slate-900 text-slate-900 dark:text-white rounded-2xl border border-slate-200 dark:border-slate-800 p-5 sm:p-8 md:p-10">
-            {/* Progress Header */}
-            <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
-              <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
-                {currentQuestion.categoryLabel} · Urinish {usedAttemptsForScope}/{maxAttempts}
-              </div>
-              <div className="text-sm font-mono font-semibold text-slate-900 dark:text-white tabular-nums">
-                Savol {currentIndex + 1} / {totalQuestions}
-              </div>
-            </div>
-
+          <div
+            className={`flex-1 min-h-[calc(100dvh-7.5rem)] flex flex-col transition-all duration-300 ${activeSlot.stage}`}
+          >
             <div
-              className="w-full h-2 bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden mb-7"
-              role="progressbar"
-              aria-valuenow={currentIndex + 1}
-              aria-valuemin={1}
-              aria-valuemax={totalQuestions}
+              key={currentQuestion.id}
+              className={`${activeSlot.card} bg-white dark:bg-slate-900 text-slate-900 dark:text-white rounded-2xl border border-slate-200 dark:border-slate-800 p-4 sm:p-7 md:p-8 shadow-xl transition-all duration-300`}
             >
+              {/* Progress Header */}
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+                <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                  {currentQuestion.categoryLabel} · {examAttempts[currentScope] ?? 1}-urinish (Cheksiz)
+                </div>
+                <div className="text-xs sm:text-sm font-mono font-semibold text-slate-900 dark:text-white tabular-nums">
+                  Savol {currentIndex + 1} / {totalQuestions}
+                </div>
+              </div>
+
               <div
-                className={`h-full transition-all duration-300 ${
-                  currentQuestion.category === 'programming' ? 'bg-indigo-600' : 'bg-sky-600'
-                }`}
-                style={{ width: `${((currentIndex + 1) / totalQuestions) * 100}%` }}
-              />
-            </div>
+                className="w-full h-1.5 sm:h-2 bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden mb-5"
+                role="progressbar"
+                aria-valuenow={currentIndex + 1}
+                aria-valuemin={1}
+                aria-valuemax={totalQuestions}
+              >
+                <div
+                  className={`h-full transition-all duration-300 ${
+                    currentQuestion.category === 'programming' ? 'bg-indigo-600' : 'bg-sky-600'
+                  }`}
+                  style={{ width: `${((currentIndex + 1) / totalQuestions) * 100}%` }}
+                />
+              </div>
 
-            <h3 className="text-lg sm:text-2xl font-semibold text-slate-900 dark:text-white leading-snug mb-6">
-              {currentIndex + 1}. {currentQuestion.question}
-            </h3>
+              <h3 className="text-base sm:text-xl font-semibold text-slate-900 dark:text-white leading-snug mb-4 sm:mb-5">
+                {currentIndex + 1}. {currentQuestion.question}
+              </h3>
 
-            <div className="space-y-3">
-              {currentQuestion.options.map((optionText, idx) => {
-                const isAnswered = selectedOption !== null;
-                const isSelected = selectedOption === idx;
-                const isCorrectOption = idx === currentQuestion.correctIndex;
+              <div className="space-y-2.5">
+                {currentQuestion.options.map((optionText, idx) => {
+                  const isAnswered = selectedOption !== null;
+                  const isSelected = selectedOption === idx;
+                  const isCorrectOption = idx === currentQuestion.correctIndex;
 
-                let stateClasses =
-                  'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800 text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 hover:border-slate-300';
+                  let stateClasses =
+                    'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800 text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 hover:border-slate-300';
 
-                if (isAnswered) {
-                  if (isCorrectOption) {
-                    stateClasses =
-                      'bg-emerald-50 dark:bg-emerald-950/60 border-emerald-500 text-emerald-950 dark:text-emerald-200 font-medium';
-                  } else if (isSelected && !isCorrectOption) {
-                    stateClasses =
-                      'bg-rose-50 dark:bg-rose-950/60 border-rose-500 text-rose-950 dark:text-rose-200 font-medium';
-                  } else {
-                    stateClasses =
-                      'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800 text-slate-400 dark:text-slate-500';
+                  if (isAnswered) {
+                    if (isCorrectOption) {
+                      stateClasses =
+                        'bg-emerald-50 dark:bg-emerald-950/60 border-emerald-500 text-emerald-950 dark:text-emerald-200 font-medium';
+                    } else if (isSelected && !isCorrectOption) {
+                      stateClasses =
+                        'bg-rose-50 dark:bg-rose-950/60 border-rose-500 text-rose-950 dark:text-rose-200 font-medium';
+                    } else {
+                      stateClasses =
+                        'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800 text-slate-400 dark:text-slate-500';
+                    }
                   }
-                }
 
-                return (
-                  <button
-                    key={`${currentQuestion.id}-${idx}`}
-                    type="button"
-                    disabled={isAnswered}
-                    onClick={() => handleSelectOption(idx)}
-                    className={`w-full min-h-[52px] text-left px-4 py-3.5 rounded-xl border active:scale-[0.99] transition-all flex items-center justify-between gap-3 cursor-pointer disabled:cursor-default ${stateClasses}`}
-                  >
-                    <span className="text-sm sm:text-base">{optionText}</span>
+                  return (
+                    <button
+                      key={`${currentQuestion.id}-${idx}`}
+                      type="button"
+                      disabled={isAnswered}
+                      onClick={() => handleSelectOption(idx)}
+                      className={`w-full min-h-[46px] text-left px-3.5 sm:px-4 py-2.5 sm:py-3 rounded-xl border active:scale-[0.99] transition-all flex items-center justify-between gap-3 cursor-pointer disabled:cursor-default ${stateClasses}`}
+                    >
+                      <span className="text-sm sm:text-base">{optionText}</span>
 
-                    {isAnswered && isCorrectOption && (
-                      <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-400 whitespace-nowrap shrink-0">
-                        <CheckCircle2 className="w-4 h-4 shrink-0" />
-                        To‘g‘ri
-                      </span>
-                    )}
+                      {isAnswered && isCorrectOption && (
+                        <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-400 whitespace-nowrap shrink-0">
+                          <CheckCircle2 className="w-4 h-4 shrink-0" />
+                          To‘g‘ri
+                        </span>
+                      )}
 
-                    {isAnswered && isSelected && !isCorrectOption && (
-                      <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-rose-700 dark:text-rose-400 whitespace-nowrap shrink-0">
-                        <XCircle className="w-4 h-4 shrink-0" />
-                        Noto‘g‘ri
-                      </span>
-                    )}
-                  </button>
-                );
-              })}
-            </div>
+                      {isAnswered && isSelected && !isCorrectOption && (
+                        <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-rose-700 dark:text-rose-400 whitespace-nowrap shrink-0">
+                          <XCircle className="w-4 h-4 shrink-0" />
+                          Noto‘g‘ri
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
 
-            {selectedOption !== null && (
-              <div className="mt-6 pt-5 border-t border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              {selectedOption !== null && (
+                <div className="mt-5 pt-4 border-t border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div className="text-sm leading-relaxed">
                   <span
                     className={`font-semibold mr-2 ${
@@ -752,7 +637,8 @@ export function FinalExamSection({
                   <ChevronRight className="w-4 h-4 shrink-0" />
                 </button>
               </div>
-            )}
+              )}
+            </div>
           </div>
         )}
 
@@ -777,9 +663,9 @@ export function FinalExamSection({
                 <span className="font-mono font-semibold tabular-nums">
                   {totalQuestions > 0 ? Math.round((score / totalQuestions) * 100) : 0}%
                 </span>{' '}
-                · Qolgan imkoniyat:{' '}
+                · Urinish:{' '}
                 <span className="font-mono font-semibold tabular-nums">
-                  {remainingAttempts} / {maxAttempts}
+                  Cheksiz ({examAttempts[currentScope] ?? 1} ta urinilgan)
                 </span>
               </p>
             </div>
@@ -790,10 +676,10 @@ export function FinalExamSection({
                   <div className="space-y-1">
                     <div className="inline-flex items-center gap-1.5 text-xs font-bold text-emerald-700 dark:text-emerald-400">
                       <Bot className="w-4 h-4 shrink-0" />
-                      <span>AI yordamchi orqali rasm sertifikat tayyor</span>
+                      <span>IT yo‘nalishiga mos sertifikat tayyor</span>
                     </div>
                     <p className="text-xs sm:text-sm text-emerald-950 dark:text-emerald-100">
-                      Ism-familiyangiz va rasmingizni yuklang — natijalaringiz bilan darhol rasmiy PNG
+                      Ism va familiyangizni kiriting — IT natijalaringiz bilan darhol rasmiy PNG
                       sertifikat chiqariladi.
                     </p>
                   </div>
@@ -801,14 +687,17 @@ export function FinalExamSection({
                   <div className="flex flex-wrap items-center gap-2 shrink-0">
                     <button
                       type="button"
-                      onClick={() => setCertBuilderOpen(true)}
+                      onClick={() => {
+                        setAutoGenerateCert(false);
+                        setCertBuilderOpen(true);
+                      }}
                       className="min-h-[44px] inline-flex items-center gap-2 px-4 py-2.5 text-xs sm:text-sm font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-xl transition-colors whitespace-nowrap cursor-pointer"
                     >
-                      <Camera className="w-4 h-4 shrink-0" />
+                      <Award className="w-4 h-4 shrink-0" />
                       <span>
                         {issuedCertificates.some((c) => c.attemptId === lastAttemptRecord.id)
-                          ? 'Yangi rasm sertifikat chiqarish'
-                          : 'Hoziroq sertifikat chiqarish'}
+                          ? 'Yangi IT sertifikat chiqarish'
+                          : 'Hoziroq IT sertifikat chiqarish'}
                       </span>
                     </button>
 
@@ -852,25 +741,14 @@ export function FinalExamSection({
 
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex flex-wrap items-center gap-3">
-                {remainingAttempts > 0 && !isCurrentScopeLocked ? (
-                  <button
-                    type="button"
-                    onClick={() => startExam(activeScopeLocked)}
-                    className="min-h-[44px] inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold text-white bg-slate-900 dark:bg-sky-500 dark:text-slate-950 hover:bg-slate-800 dark:hover:bg-sky-400 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                  >
-                    <RotateCcw className="w-4 h-4 shrink-0" />
-                    <span>Qayta urinish ({remainingAttempts} ta qoldi)</span>
-                  </button>
-                ) : (
-                  <span className="min-h-[44px] inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 rounded-lg">
-                    <Clock className="w-4 h-4 shrink-0" />
-                    <span>
-                      {isCurrentScopeLocked
-                        ? `3 marta yiqildingiz · 24 soatdan keyin ochiladi (${formatRemainingCountdown(currentLockedUntil, nowMs)})`
-                        : '3 ta imkoniyat tugadi'}
-                    </span>
-                  </span>
-                )}
+                <button
+                  type="button"
+                  onClick={() => startExam(activeScopeLocked)}
+                  className="min-h-[44px] inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold text-white bg-slate-900 dark:bg-sky-500 dark:text-slate-950 hover:bg-slate-800 dark:hover:bg-sky-400 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <RotateCcw className="w-4 h-4 shrink-0" />
+                  <span>Qayta urinish (Cheksiz)</span>
+                </button>
 
                 <button
                   type="button"
@@ -952,12 +830,19 @@ export function FinalExamSection({
         <CertificateBuilderModal
           attempt={lastAttemptRecord}
           defaultFullName={studentName || defaultStudentName}
+          autoGenerateIfNamed={
+            autoGenerateCert &&
+            !issuedCertificates.some((c) => c.attemptId === lastAttemptRecord.id)
+          }
           onCertificateReady={async (cert) => {
             if (onCreateCertificate) {
               await onCreateCertificate(cert);
             }
           }}
-          onClose={() => setCertBuilderOpen(false)}
+          onClose={() => {
+            setAutoGenerateCert(false);
+            setCertBuilderOpen(false);
+          }}
         />
       )}
     </section>

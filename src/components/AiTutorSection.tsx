@@ -1,27 +1,44 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
+  Award,
   Bot,
+  CheckCircle2,
   Code2,
+  Download,
   Lightbulb,
   Monitor,
   RotateCcw,
   Send,
   ShieldAlert,
   Sparkles,
+  Wand2,
   X,
 } from 'lucide-react';
-import type { LessonCategory } from '../data/curriculum';
+import type { CertificateRecord, LessonCategory } from '../data/curriculum';
+import {
+  isCertificateEditRequest,
+  requestAiCertificateAssistant,
+} from '../utils/aiCertificateHelper';
+import {
+  getCertificateTemplateConfig,
+  type CertificateTemplateConfig,
+} from '../utils/certificateCanvas';
 import { ResilientImage } from './ResilientImage';
 
 interface ChatMessage {
   id: string;
   role: 'user' | 'assistant';
   text: string;
+  previewImageUrl?: string;
+  certBadge?: string;
 }
 
 interface AiTutorSectionProps {
   activeTrack: LessonCategory;
   onSelectTrack: (track: LessonCategory) => void;
+  certificates?: CertificateRecord[];
+  onUpdateCertificate?: (certId: string, patch: Partial<CertificateRecord>) => Promise<void> | void;
+  onTemplateUpdated?: (tpl: CertificateTemplateConfig) => void;
   initialContextTitle?: string;
   initialContextTopic?: string;
 }
@@ -41,29 +58,61 @@ const STARTER_PROMPTS: Record<LessonCategory, string[]> = {
   ],
 };
 
+const CERT_ASSISTANT_PROMPTS: string[] = [
+  'Sertifikatdagi keraksiz bezak nuqtalari va taglavhani olib tashla',
+  'Sertifikat rangini yashil (emerald) qilib, muhrga PRO IT deb yoz',
+  'Sertifikatdagi AI xulosasi qismini chiroyli qilib to‘g‘rila',
+  'Sertifikat sarlavhasini «RASMIY IT SERTIFIKAT» deb o‘zgartir',
+  'Sertifikat shablonini standart holatga qaytar',
+];
+
 export function AiTutorSection({
   activeTrack,
   onSelectTrack,
+  certificates = [],
+  onUpdateCertificate,
+  onTemplateUpdated,
   initialContextTitle,
   initialContextTopic,
 }: AiTutorSectionProps) {
   const isProg = activeTrack === 'programming';
+  const [assistantMode, setAssistantMode] = useState<'study' | 'certificate'>('study');
+  const [certTemplate, setCertTemplate] = useState<CertificateTemplateConfig>(() =>
+    getCertificateTemplateConfig()
+  );
+
+  useEffect(() => {
+    const onUpdated = (e: Event) => {
+      const detail = (e as CustomEvent<CertificateTemplateConfig>).detail;
+      if (detail) {
+        setCertTemplate(detail);
+      } else {
+        setCertTemplate(getCertificateTemplateConfig());
+      }
+    };
+    window.addEventListener('istudy-cert-template-updated', onUpdated);
+    return () => window.removeEventListener('istudy-cert-template-updated', onUpdated);
+  }, []);
+
   const [messages, setMessages] = useState<ChatMessage[]>([
     {
       id: 'welcome',
       role: 'assistant',
       text: initialContextTitle
-        ? `Assalomu alaykum! "${initialContextTitle}" mavzusi bo‘yicha fikrlashingizga yordam beraman. Eslatma: men tayyor javob yoki kodni aytmayman — faqat yo‘naltiruvchi fikr va savol beraman. Qayerda qiynalayapsiz?`
-        : 'Assalomu alaykum! Men murodillayev_dev AI Ustoziman. Qoidam oddiy: tayyor javobni aytmayman, lekin o‘zingiz topishingiz uchun aniq yo‘naltiruvchi fikr va tushuncha beraman. Qaysi mavzu yoki masala bo‘yicha yordam kerak?',
+        ? `Assalomu alaykum! "${initialContextTitle}" mavzusi bo‘yicha fikrlashingizga yordam beraman. Shuningdek, sertifikat dizayni yoki matnini to‘g‘irlash kerak bo‘lsa ham bemalol yozishingiz mumkin.`
+        : 'Assalomu alaykum! Men iStudy IT Kurslar AI Yordamchisiman. Dars va masalalarda yo‘naltiruvchi fikr beraman, bundan tashqari «Sertifikatni AI bilan to‘g‘irlash» orqali sertifikat dizayni, ranglari, qismlari va matnlarini ham bemalol to‘g‘rilab beraman!',
     },
   ]);
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
 
-  const sendMessage = async (textToSend: string) => {
+  const sendMessage = async (textToSend: string, forceCertMode = false) => {
     const trimmed = textToSend.trim();
     if (!trimmed || loading) return;
+
+    const useCertAssistant =
+      forceCertMode || assistantMode === 'certificate' || isCertificateEditRequest(trimmed);
 
     setErrorMsg('');
     const userMsg: ChatMessage = {
@@ -77,6 +126,42 @@ export function AiTutorSection({
     setLoading(true);
 
     try {
+      if (useCertAssistant) {
+        const result = await requestAiCertificateAssistant({
+          instruction: trimmed,
+          currentTemplate: certTemplate,
+          certificates,
+          history: nextMessages
+            .filter((m) => m.id !== 'welcome')
+            .slice(-6)
+            .map((m) => ({ role: m.role, text: m.text })),
+          onUpdateCertificate,
+        });
+
+        setCertTemplate(result.nextTemplate);
+        if (result.templateChanged) {
+          onTemplateUpdated?.(result.nextTemplate);
+        }
+
+        const badgeParts: string[] = [];
+        if (result.templateChanged) badgeParts.push('Shablon yangilandi');
+        if (result.updatedCertificate) {
+          badgeParts.push(`Sertifikat tahrirlandi (${result.updatedCertificate.id})`);
+        }
+
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: `a_${Date.now()}`,
+            role: 'assistant',
+            text: result.reply,
+            previewImageUrl: result.previewImageUrl,
+            certBadge: badgeParts.join(' · ') || undefined,
+          },
+        ]);
+        return;
+      }
+
       const res = await fetch('/api/ai-tutor', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -91,9 +176,15 @@ export function AiTutorSection({
             .map((m) => ({ role: m.role, text: m.text })),
         }),
       });
-      const data = (await res.json()) as { reply?: string; error?: string };
+      const rawBody = await res.text();
+      let data: { reply?: string; error?: string } = {};
+      try {
+        data = rawBody ? (JSON.parse(rawBody) as { reply?: string; error?: string }) : {};
+      } catch {
+        data = {};
+      }
       if (!res.ok || !data.reply) {
-        setErrorMsg(data.error || 'AI Ustoz javob bera olmadi.');
+        setErrorMsg(data.error || 'AI Ustoz javob bera olmadi. Qayta urinib ko‘ring.');
         return;
       }
       setMessages((prev) => [
@@ -104,12 +195,18 @@ export function AiTutorSection({
           text: data.reply || '',
         },
       ]);
-    } catch {
-      setErrorMsg('Tarmoq xatoligi. Internet yoki serverni tekshirib qayta urining.');
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : 'Tarmoq xatoligi. Internet yoki serverni tekshirib qayta urining.'
+      );
     } finally {
       setLoading(false);
     }
   };
+
+  const isCertMode = assistantMode === 'certificate';
 
   return (
     <section className="py-10 md:py-14 bg-slate-50 dark:bg-slate-950 min-h-[calc(100vh-8rem)]">
@@ -118,77 +215,142 @@ export function AiTutorSection({
           <div>
             <p
               className={`text-xs font-semibold uppercase tracking-widest mb-1.5 ${
-                isProg ? 'text-indigo-600 dark:text-indigo-400' : 'text-sky-700 dark:text-sky-400'
+                isCertMode
+                  ? 'text-emerald-600 dark:text-emerald-400'
+                  : isProg
+                    ? 'text-indigo-600 dark:text-indigo-400'
+                    : 'text-sky-700 dark:text-sky-400'
               }`}
             >
-              O‘rgatuvchi Sokratik Mentor
+              {isCertMode ? 'AI Sertifikat Muharriri' : 'O‘rgatuvchi Sokratik Mentor'}
             </p>
             <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white">
-              AI Ustoz (Faqat fikr va yo‘nalish)
+              {isCertMode
+                ? 'AI Yordamchi · Sertifikatni to‘g‘irlash'
+                : 'AI Ustoz (Fikr va Sertifikat yordamchisi)'}
             </h1>
             <p className="text-sm text-slate-600 dark:text-slate-400 mt-1">
-              Tayyor javob bermaydi — masalani o‘zingiz yechishingizga yordam beradi.
+              {isCertMode
+                ? 'Sertifikatdagi matn, rang, muhr, keraksiz bo‘limlar va xulosalarni bitta buyruq bilan bemalol to‘g‘rilang.'
+                : 'Darslarda yo‘naltiruvchi fikr beradi — sertifikatni to‘g‘irlash haqida yozsangiz, darhol tahrirlab beradi.'}
             </p>
           </div>
 
-          <div className="flex items-center gap-1 p-1 bg-slate-200/80 dark:bg-slate-800 rounded-xl self-start">
-            <button
-              type="button"
-              onClick={() => onSelectTrack('literacy')}
-              className={`min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors cursor-pointer ${
-                !isProg
-                  ? 'bg-white dark:bg-slate-950 text-slate-900 dark:text-white shadow-sm'
-                  : 'text-slate-600 dark:text-slate-300'
-              }`}
-            >
-              <Monitor className="w-3.5 h-3.5" />
-              <span>Savodxonlik</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => onSelectTrack('programming')}
-              className={`min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors cursor-pointer ${
-                isProg
-                  ? 'bg-white dark:bg-slate-950 text-slate-900 dark:text-white shadow-sm'
-                  : 'text-slate-600 dark:text-slate-300'
-              }`}
-            >
-              <Code2 className="w-3.5 h-3.5" />
-              <span>Dasturlash</span>
-            </button>
+          <div className="flex flex-wrap items-center gap-2 self-start">
+            <div className="flex items-center gap-1 p-1 bg-slate-200/80 dark:bg-slate-800 rounded-xl">
+              <button
+                type="button"
+                onClick={() => setAssistantMode('study')}
+                className={`min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors cursor-pointer ${
+                  !isCertMode
+                    ? 'bg-white dark:bg-slate-950 text-slate-900 dark:text-white shadow-sm'
+                    : 'text-slate-600 dark:text-slate-300'
+                }`}
+              >
+                <Bot className="w-3.5 h-3.5" />
+                <span>O‘quv ustoz</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setAssistantMode('certificate')}
+                className={`min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors cursor-pointer ${
+                  isCertMode
+                    ? 'bg-emerald-600 text-white shadow-sm'
+                    : 'text-slate-600 dark:text-slate-300'
+                }`}
+              >
+                <Wand2 className="w-3.5 h-3.5" />
+                <span>Sertifikatni to‘g‘irlash</span>
+              </button>
+            </div>
+
+            {!isCertMode && (
+              <div className="flex items-center gap-1 p-1 bg-slate-200/80 dark:bg-slate-800 rounded-xl">
+                <button
+                  type="button"
+                  onClick={() => onSelectTrack('literacy')}
+                  className={`min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors cursor-pointer ${
+                    !isProg
+                      ? 'bg-white dark:bg-slate-950 text-slate-900 dark:text-white shadow-sm'
+                      : 'text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  <Monitor className="w-3.5 h-3.5" />
+                  <span>Savodxonlik</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onSelectTrack('programming')}
+                  className={`min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors cursor-pointer ${
+                    isProg
+                      ? 'bg-white dark:bg-slate-950 text-slate-900 dark:text-white shadow-sm'
+                      : 'text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  <Code2 className="w-3.5 h-3.5" />
+                  <span>Dasturlash</span>
+                </button>
+              </div>
+            )}
           </div>
         </div>
 
-        {/* Socratic Policy Banner with Engaging Visual */}
+        {/* Policy / Capability Banner */}
         <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden grid grid-cols-1 sm:grid-cols-12 items-stretch">
           <div className="sm:col-span-4 aspect-[4/3] sm:aspect-auto bg-slate-100 dark:bg-slate-800">
             <ResilientImage
               src="/src/assets/images/ai_mentor_learning_1795425392617.jpg"
-              alt="AI Ustoz bilan birga mantiqiy fikrlash va masalalarni mustaqil yechish illyustratsiyasi"
-              fallbackTitle="AI Ustoz · Sokratik mentor"
+              alt="AI Ustoz bilan birga mantiqiy fikrlash va sertifikatlarni sozlash illyustratsiyasi"
+              fallbackTitle="AI Ustoz · Yordamchi"
               className="w-full h-full object-cover"
             />
           </div>
-          <div className="sm:col-span-8 p-4 sm:p-5 flex flex-col justify-center gap-2 bg-amber-50/70 dark:bg-amber-950/20">
-            <div className="flex items-center gap-2 text-xs font-bold text-amber-800 dark:text-amber-300">
-              <Lightbulb className="w-4 h-4 shrink-0" />
-              <span>Ustoz qoidasi — faqat fikr va yo‘nalish</span>
+          <div
+            className={`sm:col-span-8 p-4 sm:p-5 flex flex-col justify-center gap-2 ${
+              isCertMode
+                ? 'bg-emerald-50/70 dark:bg-emerald-950/20'
+                : 'bg-amber-50/70 dark:bg-amber-950/20'
+            }`}
+          >
+            <div
+              className={`flex items-center gap-2 text-xs font-bold ${
+                isCertMode
+                  ? 'text-emerald-800 dark:text-emerald-300'
+                  : 'text-amber-800 dark:text-amber-300'
+              }`}
+            >
+              {isCertMode ? (
+                <Award className="w-4 h-4 shrink-0" />
+              ) : (
+                <Lightbulb className="w-4 h-4 shrink-0" />
+              )}
+              <span>
+                {isCertMode
+                  ? 'AI Sertifikat Muharriri — jonli o‘zgartirish va yuklab olish'
+                  : 'Ustoz qoidasi — faqat fikr va yo‘nalish'}
+              </span>
             </div>
-            <p className="text-xs sm:text-sm text-amber-950 dark:text-amber-100 leading-relaxed">
-              Bu AI sizga tayyor javob, test varianti yoki tayyor yechim kodini bermaydi. Faqat
-              mantiqiy fikr, birinchi qadam va yo‘naltiruvchi savol berib, o‘zingiz topishingizga
-              yordam beradi.
+            <p
+              className={`text-xs sm:text-sm leading-relaxed ${
+                isCertMode
+                  ? 'text-emerald-950 dark:text-emerald-100'
+                  : 'text-amber-950 dark:text-amber-100'
+              }`}
+            >
+              {isCertMode
+                ? `Hozir ${certificates.length} ta chiqarilgan sertifikat mavjud. AIga oddiy tilda yozing: keraksiz joylarni olib tashlash, rangni o‘zgartirish, muhr/sarlavhani yangilash yoki sertifikatdagi ism va xulosani to‘g‘rilash — hammasini darhol bajaradi.`
+                : 'Dars va masalalarda tayyor javob bermaydi — o‘zingiz topishingiz uchun yo‘naltiruvchi fikr beradi. Agar sertifikatni to‘g‘rilash haqida yozsangiz, AI darhol sertifikat shabloni yoki matnini yangilab ko‘rsatadi.'}
             </p>
           </div>
         </div>
 
         {/* Starter Prompts */}
         <div className="flex flex-wrap gap-2">
-          {STARTER_PROMPTS[activeTrack].map((prompt) => (
+          {(isCertMode ? CERT_ASSISTANT_PROMPTS : STARTER_PROMPTS[activeTrack]).map((prompt) => (
             <button
               key={prompt}
               type="button"
-              onClick={() => void sendMessage(prompt)}
+              onClick={() => void sendMessage(prompt, isCertMode)}
               disabled={loading}
               className="text-left text-xs px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-sky-400 dark:hover:border-indigo-500 text-slate-700 dark:text-slate-300 transition-colors cursor-pointer"
             >
@@ -201,8 +363,12 @@ export function AiTutorSection({
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden flex flex-col">
           <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
             <div className="flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-200">
-              <Sparkles className="w-4 h-4 text-sky-600 dark:text-sky-400" />
-              <span>Sokratik suhbat oynasi</span>
+              <Sparkles
+                className={`w-4 h-4 ${
+                  isCertMode ? 'text-emerald-600 dark:text-emerald-400' : 'text-sky-600 dark:text-sky-400'
+                }`}
+              />
+              <span>{isCertMode ? 'AI Sertifikat muharriri oynasi' : 'Sokratik suhbat oynasi'}</span>
             </div>
             <button
               type="button"
@@ -211,7 +377,9 @@ export function AiTutorSection({
                   {
                     id: 'welcome',
                     role: 'assistant',
-                    text: 'Suhbat yangilandi. Qaysi mavzu yoki masalada yo‘naltiruvchi fikr kerak?',
+                    text: isCertMode
+                      ? 'Sertifikat tahrirlash oynasi tayyor. Qaysi qismni to‘g‘rilaylik?'
+                      : 'Suhbat yangilandi. Qaysi mavzu, masala yoki sertifikat bo‘yicha yordam kerak?',
                   },
                 ])
               }
@@ -222,28 +390,60 @@ export function AiTutorSection({
             </button>
           </div>
 
-          <div className="p-4 sm:p-5 space-y-4 max-h-[440px] overflow-y-auto">
+          <div className="p-4 sm:p-5 space-y-4 max-h-[520px] overflow-y-auto">
             {messages.map((msg) => (
               <div
                 key={msg.id}
                 className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}
               >
                 <div
-                  className={`max-w-[85%] rounded-2xl px-4 py-3 text-sm leading-relaxed whitespace-pre-wrap ${
+                  className={`max-w-[88%] rounded-2xl px-4 py-3 text-sm leading-relaxed whitespace-pre-wrap ${
                     msg.role === 'user'
-                      ? isProg
-                        ? 'bg-indigo-600 text-white'
-                        : 'bg-slate-900 dark:bg-sky-500 text-white dark:text-slate-950'
+                      ? isCertMode
+                        ? 'bg-emerald-600 text-white'
+                        : isProg
+                          ? 'bg-indigo-600 text-white'
+                          : 'bg-slate-900 dark:bg-sky-500 text-white dark:text-slate-950'
                       : 'bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-100 border border-slate-200/70 dark:border-slate-700'
                   }`}
                 >
                   {msg.role === 'assistant' && (
-                    <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-sky-700 dark:text-sky-400 mb-1">
-                      <Bot className="w-3.5 h-3.5" />
-                      <span>AI Ustoz fikri</span>
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-bold uppercase tracking-wider text-sky-700 dark:text-sky-400 mb-1">
+                      <span className="inline-flex items-center gap-1.5">
+                        <Bot className="w-3.5 h-3.5" />
+                        <span>{msg.certBadge ? 'AI Sertifikat Muharriri' : 'AI Ustoz fikri'}</span>
+                      </span>
+                      {msg.certBadge && (
+                        <span className="inline-flex items-center gap-1 text-[10px] text-emerald-700 dark:text-emerald-300 bg-emerald-100 dark:bg-emerald-950/60 px-2 py-0.5 rounded-md">
+                          <CheckCircle2 className="w-3 h-3" />
+                          {msg.certBadge}
+                        </span>
+                      )}
                     </div>
                   )}
-                  {msg.text}
+                  <div>{msg.text}</div>
+
+                  {msg.previewImageUrl && (
+                    <div className="mt-3 space-y-2 pt-2.5 border-t border-slate-200/80 dark:border-slate-700">
+                      <div className="rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700 bg-white">
+                        <img
+                          src={msg.previewImageUrl}
+                          alt="Yangilangan IT sertifikat ko‘rinishi"
+                          className="w-full h-auto block"
+                        />
+                      </div>
+                      <div className="flex justify-end">
+                        <a
+                          href={msg.previewImageUrl}
+                          download={`iStudy_IT_Sertifikat_AI_${Date.now()}.png`}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          <span>Sertifikatni yuklab olish (PNG)</span>
+                        </a>
+                      </div>
+                    </div>
+                  )}
                 </div>
               </div>
             ))}
@@ -251,7 +451,7 @@ export function AiTutorSection({
             {loading && (
               <div className="flex justify-start">
                 <div className="px-4 py-3 rounded-2xl bg-slate-100 dark:bg-slate-800 text-xs text-slate-500 dark:text-slate-400">
-                  Ustoz fikrlamoqda...
+                  {isCertMode ? 'AI sertifikatni to‘g‘rilamoqda...' : 'Ustoz fikrlamoqda...'}
                 </div>
               </div>
             )}
@@ -275,7 +475,11 @@ export function AiTutorSection({
               type="text"
               value={input}
               onChange={(e) => setInput(e.target.value)}
-              placeholder="Qiyin tushuncha yoki masalani yozing (javob emas, fikr olasiz)..."
+              placeholder={
+                isCertMode
+                  ? 'Sertifikatni qanday to‘g‘rilay? (Masalan: rangini yashil qil, bezaklarni olib tashla...)'
+                  : 'Savolingizni yoki sertifikatni to‘g‘irlash buyrug‘ini yozing...'
+              }
               maxLength={1500}
               className="flex-1 min-h-[44px] px-3.5 py-2 text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-sky-500"
             />
@@ -283,13 +487,15 @@ export function AiTutorSection({
               type="submit"
               disabled={loading || !input.trim()}
               className={`min-h-[44px] px-4 py-2 text-sm font-semibold rounded-xl inline-flex items-center gap-1.5 transition-colors disabled:opacity-50 cursor-pointer ${
-                isProg
-                  ? 'bg-indigo-600 hover:bg-indigo-500 text-white'
-                  : 'bg-slate-900 dark:bg-sky-500 text-white dark:text-slate-950 hover:bg-slate-800 dark:hover:bg-sky-400'
+                isCertMode
+                  ? 'bg-emerald-600 hover:bg-emerald-500 text-white'
+                  : isProg
+                    ? 'bg-indigo-600 hover:bg-indigo-500 text-white'
+                    : 'bg-slate-900 dark:bg-sky-500 text-white dark:text-slate-950 hover:bg-slate-800 dark:hover:bg-sky-400'
               }`}
             >
-              <Send className="w-4 h-4" />
-              <span className="hidden sm:inline">So‘rash</span>
+              {isCertMode ? <Wand2 className="w-4 h-4" /> : <Send className="w-4 h-4" />}
+              <span className="hidden sm:inline">{isCertMode ? 'To‘g‘irlash' : 'So‘rash'}</span>
             </button>
           </form>
         </div>
@@ -336,7 +542,13 @@ export function AiHintModal({ open, track, title, topicPrompt, onClose }: AiHint
           history: next.slice(-6).map((m) => ({ role: m.role, text: m.text })),
         }),
       });
-      const data = (await res.json()) as { reply?: string; error?: string };
+      const rawBody = await res.text();
+      let data: { reply?: string; error?: string } = {};
+      try {
+        data = rawBody ? (JSON.parse(rawBody) as { reply?: string; error?: string }) : {};
+      } catch {
+        data = {};
+      }
       if (!res.ok || !data.reply) {
         setErrorMsg(data.error || 'AI Ustoz javob qaytara olmadi.');
         return;

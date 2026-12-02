@@ -23,6 +23,7 @@ import {
   RotateCcw,
   Sun,
   Terminal,
+  Timer,
   UserCheck,
   Video,
   X,
@@ -72,6 +73,8 @@ interface StudentSidebarProps {
   isAuthenticated: boolean;
   onOpenAuth: () => void;
   onSignOut: () => void;
+  onOpenTimer?: () => void;
+  timerStatusText?: string | null;
   open: boolean;
   onClose: () => void;
 }
@@ -105,6 +108,8 @@ export function StudentSidebar({
   isAuthenticated,
   onOpenAuth,
   onSignOut,
+  onOpenTimer,
+  timerStatusText,
   open,
   onClose,
 }: StudentSidebarProps) {
@@ -160,7 +165,7 @@ export function StudentSidebar({
               className="text-sm font-bold tracking-tight truncate"
               style={{ fontFamily: 'var(--font-display)' }}
             >
-              BilimKod
+              iStudy IT Kurslar
             </span>
             <span className="text-[11px] text-slate-400 dark:text-slate-500 truncate">
               · Menyu
@@ -447,6 +452,27 @@ export function StudentSidebar({
                 </span>
               </button>
 
+              {onOpenTimer && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onOpenTimer();
+                  }}
+                  className={navBtnClass(false)}
+                >
+                  <span className="inline-flex items-center gap-2 min-w-0">
+                    <Timer className={iconClass(Boolean(timerStatusText))} />
+                    <span className="truncate">Sekundomer / Taymer</span>
+                  </span>
+                  {timerStatusText && (
+                    <span className="font-mono text-[11px] tabular-nums text-sky-600 dark:text-sky-400 font-semibold">
+                      {timerStatusText}
+                    </span>
+                  )}
+                </button>
+              )}
+
               <button
                 type="button"
                 onClick={() => onNavigateDestination('bilasizmi')}
@@ -486,16 +512,8 @@ export function StudentSidebar({
                   <ClipboardCheck className={iconClass(activeDestination === 'imtihon')} />
                   <span className="truncate">Yakuniy imtihon</span>
                 </span>
-                <span
-                  className={`font-mono text-[11px] tabular-nums shrink-0 ${
-                    isTrackExamLocked || remainingAttemptsForTrack === 0
-                      ? 'text-rose-500 font-semibold'
-                      : 'text-emerald-600 dark:text-emerald-400'
-                  }`}
-                >
-                  {isTrackExamLocked
-                    ? lockedRemainingText || '24s blok'
-                    : `${remainingAttemptsForTrack}/${maxAttempts} · ${examCount}`}
+                <span className="font-mono text-[11px] tabular-nums shrink-0 text-emerald-600 dark:text-emerald-400">
+                  Cheksiz · {examCount}
                 </span>
               </button>
 

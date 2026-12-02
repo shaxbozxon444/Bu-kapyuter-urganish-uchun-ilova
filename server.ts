@@ -1,5 +1,5 @@
 import 'dotenv/config';
-import { GoogleGenAI } from '@google/genai';
+import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import crypto from 'crypto';
 import express from 'express';
 import fs from 'fs';
@@ -107,7 +107,7 @@ function verifyAdminToken(token: string): boolean {
 }
 
 const SOCRATIC_SYSTEM_INSTRUCTION = `
-Sen "BilimKod · murodillayev_dev" ta'lim platformasining Sokratik AI Ustozisan (Kompyuter savodxonligi va Dasturlash asoslari bo'yicha mentor).
+Sen "iStudy IT Kurslar" ta'lim platformasining Sokratik AI Ustozisan (Kompyuter savodxonligi va Dasturlash asoslari bo'yicha mentor).
 
 QAT'IY VA BUZILMAS QOIDALAR:
 1. HECH QACHON to'g'ri javobni, aniq sonni, test variantini (A, B, C yoki D) yoki tayyor yechim kodini TO'G'RIDAN-TO'G'RI AYTMA!
@@ -118,6 +118,188 @@ QAT'IY VA BUZILMAS QOIDALAR:
    - Oxirida o'quvchini mustaqil fikrlashga undaydigan 1 ta qisqa savol.
 4. Faqat sof, tushunarli va do'stona O'zbek tilida javob ber. Javob qisqa, lo'nda va o'qishga oson bo'lsin (ko'pi bilan 120-160 so'z).
 `.trim();
+
+const PRIMARY_GEMINI_MODEL = 'gemini-4-hydrogen';
+const FALLBACK_GEMINI_MODEL = 'gemini-3.1-flash-lite';
+
+function createGeminiClient(apiKey: string): GoogleGenAI {
+  return new GoogleGenAI({
+    apiKey,
+    httpOptions: {
+      timeout: 18000,
+      headers: {
+        'User-Agent': 'aistudio-build',
+      },
+    },
+  });
+}
+
+function getErrorStatus(error: unknown): number | undefined {
+  if (typeof error === 'object' && error !== null && 'status' in error) {
+    const s = (error as { status?: unknown }).status;
+    if (typeof s === 'number') return s;
+  }
+  const msg = error instanceof Error ? error.message : String(error);
+  const m = msg.match(/"code"\s*:\s*(\d{3})/);
+  return m ? Number(m[1]) : undefined;
+}
+
+function isRetryableGeminiError(err: unknown): {
+  retryable: boolean;
+  status?: number;
+  isRateLimit: boolean;
+  isNotFound: boolean;
+  msg: string;
+} {
+  const status = getErrorStatus(err);
+  const msg = err instanceof Error ? err.message : String(err);
+  const lower = msg.toLowerCase();
+  const isNotFound = status === 404 || msg.includes('NOT_FOUND');
+  const isRateLimit = status === 429 || msg.includes('RESOURCE_EXHAUSTED');
+  const retryable =
+    isNotFound ||
+    isRateLimit ||
+    status === 408 ||
+    status === 500 ||
+    status === 502 ||
+    status === 503 ||
+    status === 504 ||
+    msg.includes('UNAVAILABLE') ||
+    msg.includes('INTERNAL') ||
+    msg.includes('DEADLINE_EXCEEDED') ||
+    lower.includes('fetch failed') ||
+    lower.includes('timeout') ||
+    lower.includes('aborted') ||
+    lower.includes('econnreset') ||
+    lower.includes('socket');
+
+  return { retryable, status, isRateLimit, isNotFound, msg };
+}
+
+async function generateWithGeminiResilient(
+  apiKey: string,
+  params: {
+    contents: string;
+    config?: Record<string, unknown>;
+  }
+) {
+  const ai = createGeminiClient(apiKey);
+  const callModel = (model: string) =>
+    ai.models.generateContent({
+      model,
+      contents: params.contents,
+      config: {
+        thinkingConfig: {
+          thinkingLevel:
+            model === FALLBACK_GEMINI_MODEL ? ThinkingLevel.MINIMAL : ThinkingLevel.LOW,
+        },
+        ...(params.config ?? {}),
+      },
+    });
+
+  try {
+    return await callModel(PRIMARY_GEMINI_MODEL);
+  } catch (primaryErr) {
+    const primaryInfo = isRetryableGeminiError(primaryErr);
+    console.warn(
+      `[Gemini primary] model=${PRIMARY_GEMINI_MODEL} status=${primaryInfo.status ?? 'ERR'}`
+    );
+    if (!primaryInfo.retryable) {
+      throw primaryErr;
+    }
+
+    const waitBeforeFallback = primaryInfo.isRateLimit
+      ? 1000
+      : primaryInfo.isNotFound
+        ? 0
+        : 350;
+    if (waitBeforeFallback > 0) {
+      await new Promise((resolve) => setTimeout(resolve, waitBeforeFallback));
+    }
+
+    try {
+      return await callModel(FALLBACK_GEMINI_MODEL);
+    } catch (fallbackErr) {
+      const fallbackInfo = isRetryableGeminiError(fallbackErr);
+      console.warn(
+        `[Gemini fallback] model=${FALLBACK_GEMINI_MODEL} status=${fallbackInfo.status ?? 'ERR'}`
+      );
+      // Do not hammer the API on 429 or non-retryable errors
+      if (!fallbackInfo.retryable || fallbackInfo.isRateLimit || fallbackInfo.isNotFound) {
+        throw fallbackErr;
+      }
+
+      await new Promise((resolve) => setTimeout(resolve, 900));
+      return await callModel(FALLBACK_GEMINI_MODEL);
+    }
+  }
+}
+
+function parseGeminiJsonSafe(rawText: string): Record<string, unknown> {
+  const stripped = rawText
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+  try {
+    return JSON.parse(stripped) as Record<string, unknown>;
+  } catch {
+    const firstBrace = stripped.indexOf('{');
+    const lastBrace = stripped.lastIndexOf('}');
+    if (firstBrace !== -1 && lastBrace > firstBrace) {
+      return JSON.parse(stripped.slice(firstBrace, lastBrace + 1)) as Record<string, unknown>;
+    }
+    throw new Error('Invalid JSON response');
+  }
+}
+
+function respondGeminiError(
+  res: express.Response,
+  error: unknown,
+  label: string
+): void {
+  const status = getErrorStatus(error);
+  const rawMsg = error instanceof Error ? error.message : String(error);
+  console.error(`${label}:`, status ?? 'ERR', rawMsg);
+
+  if (
+    status === 403 ||
+    rawMsg.includes('API_KEY_INVALID') ||
+    rawMsg.includes('PERMISSION_DENIED') ||
+    rawMsg.includes('403')
+  ) {
+    res.status(403).json({
+      error:
+        'Gemini API kaliti yaroqsiz yoki ruxsat yetarli emas. Settings > Secrets bo‘limidan GEMINI_API_KEY ni tekshiring.',
+    });
+    return;
+  }
+
+  if (status === 400 || rawMsg.includes('INVALID_ARGUMENT')) {
+    res.status(400).json({
+      error:
+        'So‘rov parametrlari yoki API kalit formati noto‘g‘ri. Settings > Secrets bo‘limini tekshiring.',
+    });
+    return;
+  }
+
+  if (status === 404 || rawMsg.includes('NOT_FOUND')) {
+    res.status(404).json({
+      error: 'Tanlangan Gemini modeli topilmadi. Iltimos, qayta urinib ko‘ring.',
+    });
+    return;
+  }
+
+  if (status === 429 || rawMsg.includes('429') || rawMsg.includes('RESOURCE_EXHAUSTED')) {
+    res.status(429).json({
+      error: 'AI so‘rovlar limiti vaqtincha to‘ldi. Bir oz kutib qayta urinib ko‘ring.',
+    });
+    return;
+  }
+
+  res.status(502).json({
+    error: `AI xizmati vaqtincha javob bermadi (${status || 'tarmoq xatosi'}). Iltimos, qayta urinib ko‘ring.`,
+  });
+}
 
 async function startServer() {
   const app = express();
@@ -274,17 +456,7 @@ async function startServer() {
       .join('\n\n');
 
     try {
-      const ai = new GoogleGenAI({
-        apiKey,
-        httpOptions: {
-          headers: {
-            'User-Agent': 'aistudio-build',
-          },
-        },
-      });
-
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
+      const response = await generateWithGeminiResilient(apiKey, {
         contents: contextBlock,
         config: {
           systemInstruction: SOCRATIC_SYSTEM_INSTRUCTION,
@@ -299,23 +471,7 @@ async function startServer() {
 
       res.json({ reply });
     } catch (error) {
-      const errMsg = error instanceof Error ? error.message : String(error);
-      console.error('AI Tutor error:', errMsg);
-      if (errMsg.includes('403') || errMsg.includes('API_KEY_INVALID')) {
-        res.status(403).json({
-          error: 'Gemini API kaliti yaroqsiz yoki ruxsat yo‘q. Settings > Secrets bo‘limini tekshiring.',
-        });
-        return;
-      }
-      if (errMsg.includes('429') || errMsg.includes('RESOURCE_EXHAUSTED')) {
-        res.status(429).json({
-          error: 'So‘rovlar limiti vaqtincha to‘ldi. Bir oz kutib qayta urinib ko‘ring.',
-        });
-        return;
-      }
-      res.status(500).json({
-        error: 'AI Ustoz bilan bog‘lanishda xatolik yuz berdi. Qayta urinib ko‘ring.',
-      });
+      respondGeminiError(res, error, 'AI Tutor error');
     }
   });
 
@@ -336,7 +492,7 @@ async function startServer() {
       typeof req.body?.trackTitle === 'string' ? req.body.trackTitle.trim().slice(0, 120) : '';
     const score = Number(req.body?.score ?? 0);
     const total = Math.max(1, Number(req.body?.total ?? 20));
-    const percentage = Math.max(75, Math.min(100, Math.round((score / total) * 100)));
+    const percentage = Math.max(0, Math.min(100, Math.round((score / total) * 100)));
     const literacyScore = Number(req.body?.literacyScore ?? 0);
     const literacyTotal = Number(req.body?.literacyTotal ?? 0);
     const programmingScore = Number(req.body?.programmingScore ?? 0);
@@ -348,7 +504,7 @@ async function startServer() {
     }
 
     const prompt = [
-      `BilimKod · murodillayev_dev ta'lim platformasidan rasmiy sertifikat olgan o'quvchi uchun qisqa, professional O'zbek tilidagi tavsiya/tasdiq matnini yoz.`,
+      `iStudy IT Kurslar ta'lim platformasidan rasmiy sertifikat olgan o'quvchi uchun qisqa, professional O'zbek tilidagi tavsiya/tasdiq matnini yoz.`,
       `O'quvchi: ${studentName}`,
       `Yo'nalish: ${trackTitle}`,
       `Umumiy natija: ${score}/${total} (${percentage}%)`,
@@ -360,17 +516,7 @@ async function startServer() {
       .join('\n');
 
     try {
-      const ai = new GoogleGenAI({
-        apiKey,
-        httpOptions: {
-          headers: {
-            'User-Agent': 'aistudio-build',
-          },
-        },
-      });
-
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
+      const response = await generateWithGeminiResilient(apiKey, {
         contents: prompt,
         config: {
           systemInstruction:
@@ -386,23 +532,249 @@ async function startServer() {
 
       res.json({ summary });
     } catch (error) {
-      const errMsg = error instanceof Error ? error.message : String(error);
-      console.error('AI Certificate Summary error:', errMsg);
-      if (errMsg.includes('403') || errMsg.includes('API_KEY_INVALID')) {
-        res.status(403).json({
-          error: 'Gemini API kaliti yaroqsiz. Settings > Secrets bo‘limini tekshiring.',
-        });
-        return;
-      }
-      if (errMsg.includes('429') || errMsg.includes('RESOURCE_EXHAUSTED')) {
-        res.status(429).json({
-          error: 'AI so‘rovlar limiti vaqtincha to‘ldi. Bir ozdan keyin qayta urinib ko‘ring.',
-        });
-        return;
-      }
-      res.status(500).json({
-        error: 'AI sertifikat yordamchisi bilan bog‘lanishda xatolik yuz berdi.',
+      respondGeminiError(res, error, 'AI Certificate Summary error');
+    }
+  });
+
+  // --- AI Certificate Editor & Customizer Endpoint ---
+  app.post('/api/ai-certificate-assistant', async (req, res) => {
+    const apiKey = (process.env.GEMINI_API_KEY || '').trim();
+    if (!apiKey) {
+      res.status(503).json({
+        error:
+          'GEMINI_API_KEY sozlanmagan. AI yordamchi ishlashi uchun Settings > Secrets bo‘limidan GEMINI_API_KEY qo‘shing.',
       });
+      return;
+    }
+
+    const instruction =
+      typeof req.body?.instruction === 'string' ? req.body.instruction.trim() : '';
+    if (!instruction || instruction.length > 1500) {
+      res.status(400).json({
+        error: 'Buyruq matni 1 dan 1500 belgigacha bo‘lishi kerak.',
+      });
+      return;
+    }
+
+    const currentTemplate =
+      req.body?.currentTemplate && typeof req.body.currentTemplate === 'object'
+        ? req.body.currentTemplate
+        : {};
+
+    const rawCerts: unknown[] = Array.isArray(req.body?.certificates)
+      ? (req.body.certificates as unknown[]).slice(0, 20)
+      : [];
+    const safeCerts = rawCerts
+      .filter((c): c is Record<string, unknown> => typeof c === 'object' && c !== null)
+      .map((c) => ({
+        id: String(c.id ?? '').slice(0, 60),
+        studentName: String(c.studentName ?? '').slice(0, 100),
+        trackTitle: String(c.trackTitle ?? '').slice(0, 120),
+        issuerName: String(c.issuerName ?? '').slice(0, 100),
+        gradeLabel: String(c.gradeLabel ?? '').slice(0, 80),
+        aiNote: typeof c.aiNote === 'string' ? c.aiNote.slice(0, 320) : '',
+        percentage: Number(c.percentage ?? 100),
+        issuedAt: String(c.issuedAt ?? '').slice(0, 40),
+      }));
+
+    const rawHistory: unknown[] = Array.isArray(req.body?.history)
+      ? (req.body.history as unknown[]).slice(-6)
+      : [];
+    const safeHistory = rawHistory
+      .filter(
+        (m): m is { role: 'user' | 'assistant'; text: string } =>
+          typeof m === 'object' &&
+          m !== null &&
+          ((m as { role?: string }).role === 'user' ||
+            (m as { role?: string }).role === 'assistant') &&
+          typeof (m as { text?: unknown }).text === 'string'
+      )
+      .map((m) => `${m.role === 'assistant' ? 'AI' : 'Foydalanuvchi'}: ${m.text.slice(0, 400)}`)
+      .join('\n');
+
+    const certSystemPrompt = `
+Sen "iStudy IT Kurslar" platformasining rasmiy AI Sertifikat Muharririsan.
+Vazifang: foydalanuvchi yoki adminning o'zbek tilidagi istagan so'roviga ko'ra IT sertifikat dizayni/shablonini (templatePatch) va/yoki chiqarilgan sertifikat ma'lumotlarini (certificatePatch) aniq to'g'rilash.
+
+SHABLON MAYDONLARI (templatePatch):
+- brandTitle (string): Platforma/akademiya nomi (standart: "iStudy IT Kurslar"). Hech qachon "murodillayev" ishlatma.
+- subtitle (string): Yuqori taglavha matni
+- certTitle (string): Asosiy katta sarlavha (masalan: "IT SERTIFIKAT")
+- issuerName (string): Pastki o'ng tarafdagi mas'ul akademiya/imzo nomi
+- sealLabel (string): Dumaloq muhr yozuvi (maksimal 14 belgi, masalan: "IT VERIFIED")
+- accentTheme (string): Faqat bittasi bo'lishi mumkin: "auto" | "sky" | "indigo" | "emerald" | "slate"
+  * "sky" = ko'k/havorang
+  * "indigo" = binafsha/siyohrang
+  * "emerald" = yashil
+  * "slate" = to'q klassik/qora
+  * "auto" = yo'nalish bo'yicha avtomatik
+- showSubtitle (boolean): Taglavhani ko'rsatish/olib tashlash
+- showTrackBadge (boolean): IT Track kodi ramkasini ko'rsatish/olib tashlash
+- showSkillsBox (boolean): Tasdiqlangan IT ko'nikmalar qutisini ko'rsatish/olib tashlash
+- showAiNote (boolean): AI baholash xulosasini ko'rsatish/olib tashlash
+- showMetricsBox (boolean): Ball, daraja va ID jadvalini ko'rsatish/olib tashlash
+- showSeal (boolean): Markaziy dumaloq muhrni ko'rsatish/olib tashlash
+- showFooterInfo (boolean): Berilgan sana va mas'ul akademiya imzosini ko'rsatish/olib tashlash
+- showDecorDots (boolean): Bezak nuqtalari va ichki ramka chizig'ini ko'rsatish/olib tashlash
+- resetTemplate (boolean): Faqat foydalanuvchi standart/boshlang'ich holatga qaytarishni so'rasa true qil.
+
+BERILGAN SERTIFIKATNI TAHRIRLASH (certificatePatch):
+Agar foydalanuvchi mavjud sertifikatdagi ism-familiya, yo'nalish nomi, daraja, AI xulosasi yoki mas'ul nomini to'g'rilashni so'rasa:
+- certificateId: Mavjud sertifikatlardan mos keladigan ID (agar bitta bo'lsa yoki "oxirgi/mening sertifikatim" desa, ro'yxatdagi eng birinchi sertifikat ID sini ol).
+- studentName, trackTitle, issuerName, gradeLabel, aiNote: Faqat o'zgartirilishi kerak bo'lgan maydonlarni yoz.
+
+MUHIM QOIDALAR:
+1. Faqat foydalanuvchi o'zgartirishni so'ragan maydonlarni kirit, qolganlarini kiritma.
+2. Agar foydalanuvchi "keraksiz joylarni olib tashla", "ixcham/minimalist qil" desa: showDecorDots: false, showSubtitle: false, showTrackBadge: false qilib toza va professional ko'rinishga keltir (asosiy ism, ball/ID va sarlavhani qoldir).
+3. "reply" maydonida o'zbek tilida nima o'zgartirilganini qisqa, aniq va samimiy tushuntir. Agar sertifikat ro'yxati bo'sh bo'lib, foydalanuvchi mavjud sertifikatdagi ismini o'zgartirmoqchi bo'lsa, shablonni ham moslab, hali sertifikat chiqarilmaganini muloyimlik bilan ayt.
+`.trim();
+
+    const userContent = [
+      `Hozirgi shablon sozlamalari:\n${JSON.stringify(currentTemplate, null, 2)}`,
+      safeCerts.length > 0
+        ? `Chiqarilgan sertifikatlar (yangidan eskiga):\n${JSON.stringify(safeCerts, null, 2)}`
+        : 'Chiqarilgan sertifikatlar: Hozircha yo‘q (shablon tahriri jonli namunada darhol ko‘rinadi).',
+      safeHistory ? `Oldingi suhbat:\n${safeHistory}` : '',
+      `Foydalanuvchi buyrug‘i: ${instruction}`,
+    ]
+      .filter(Boolean)
+      .join('\n\n');
+
+    try {
+      const response = await generateWithGeminiResilient(apiKey, {
+        contents: userContent,
+        config: {
+          systemInstruction: certSystemPrompt,
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              reply: {
+                type: Type.STRING,
+                description: "O'zbek tilida amalga oshirilgan o'zgarish haqida qisqa javob",
+              },
+              resetTemplate: {
+                type: Type.BOOLEAN,
+                description: 'Shablonni standart holatga qaytarish kerak bo‘lsa true',
+              },
+              templatePatch: {
+                type: Type.OBJECT,
+                properties: {
+                  brandTitle: { type: Type.STRING },
+                  subtitle: { type: Type.STRING },
+                  certTitle: { type: Type.STRING },
+                  issuerName: { type: Type.STRING },
+                  sealLabel: { type: Type.STRING },
+                  accentTheme: { type: Type.STRING },
+                  showSubtitle: { type: Type.BOOLEAN },
+                  showTrackBadge: { type: Type.BOOLEAN },
+                  showSkillsBox: { type: Type.BOOLEAN },
+                  showAiNote: { type: Type.BOOLEAN },
+                  showMetricsBox: { type: Type.BOOLEAN },
+                  showSeal: { type: Type.BOOLEAN },
+                  showFooterInfo: { type: Type.BOOLEAN },
+                  showDecorDots: { type: Type.BOOLEAN },
+                },
+              },
+              certificatePatch: {
+                type: Type.OBJECT,
+                properties: {
+                  certificateId: { type: Type.STRING },
+                  studentName: { type: Type.STRING },
+                  trackTitle: { type: Type.STRING },
+                  issuerName: { type: Type.STRING },
+                  gradeLabel: { type: Type.STRING },
+                  aiNote: { type: Type.STRING },
+                },
+              },
+            },
+            required: ['reply'],
+          },
+        },
+      });
+
+      const rawText = (response.text || '{}').trim();
+      let parsed: Record<string, unknown> = {};
+      try {
+        parsed = parseGeminiJsonSafe(rawText);
+      } catch {
+        parsed = { reply: rawText || 'Sertifikat sozlamasi ko‘rib chiqildi.' };
+      }
+
+      const validThemes = new Set(['auto', 'sky', 'indigo', 'emerald', 'slate']);
+      const rawTemplatePatch =
+        parsed.templatePatch && typeof parsed.templatePatch === 'object'
+          ? (parsed.templatePatch as Record<string, unknown>)
+          : undefined;
+
+      const templatePatch: Record<string, string | boolean> = {};
+      if (rawTemplatePatch) {
+        const stringFields = ['brandTitle', 'subtitle', 'certTitle', 'issuerName', 'sealLabel'];
+        for (const f of stringFields) {
+          if (typeof rawTemplatePatch[f] === 'string' && rawTemplatePatch[f].trim().length > 0) {
+            const val = rawTemplatePatch[f].trim().replace(/murodillayev(\.dev|_dev)?/gi, 'iStudy IT Kurslar');
+            templatePatch[f] = f === 'sealLabel' ? val.slice(0, 14) : val.slice(0, 140);
+          }
+        }
+        if (
+          typeof rawTemplatePatch.accentTheme === 'string' &&
+          validThemes.has(rawTemplatePatch.accentTheme)
+        ) {
+          templatePatch.accentTheme = rawTemplatePatch.accentTheme;
+        }
+        const boolFields = [
+          'showSubtitle',
+          'showTrackBadge',
+          'showSkillsBox',
+          'showAiNote',
+          'showMetricsBox',
+          'showSeal',
+          'showFooterInfo',
+          'showDecorDots',
+        ];
+        for (const f of boolFields) {
+          if (typeof rawTemplatePatch[f] === 'boolean') {
+            templatePatch[f] = rawTemplatePatch[f];
+          }
+        }
+      }
+
+      const rawCertPatch =
+        parsed.certificatePatch && typeof parsed.certificatePatch === 'object'
+          ? (parsed.certificatePatch as Record<string, unknown>)
+          : undefined;
+      let certificatePatch: Record<string, string> | undefined;
+      if (rawCertPatch && typeof rawCertPatch.certificateId === 'string' && rawCertPatch.certificateId.trim()) {
+        const patchObj: Record<string, string> = {
+          certificateId: rawCertPatch.certificateId.trim(),
+        };
+        const certStringFields = ['studentName', 'trackTitle', 'issuerName', 'gradeLabel', 'aiNote'];
+        for (const f of certStringFields) {
+          if (typeof rawCertPatch[f] === 'string' && rawCertPatch[f].trim().length > 0) {
+            patchObj[f] = rawCertPatch[f]
+              .trim()
+              .replace(/murodillayev(\.dev|_dev)?/gi, 'iStudy IT Kurslar')
+              .slice(0, f === 'aiNote' ? 320 : 120);
+          }
+        }
+        if (Object.keys(patchObj).length > 1) {
+          certificatePatch = patchObj;
+        }
+      }
+
+      const reply =
+        typeof parsed.reply === 'string' && parsed.reply.trim()
+          ? parsed.reply.trim()
+          : 'Sertifikat sozlamalari muvaffaqiyatli yangilandi.';
+
+      res.json({
+        reply,
+        resetTemplate: parsed.resetTemplate === true,
+        templatePatch: Object.keys(templatePatch).length > 0 ? templatePatch : undefined,
+        certificatePatch,
+      });
+    } catch (error) {
+      respondGeminiError(res, error, 'AI Certificate Assistant error');
     }
   });
 
@@ -421,7 +793,7 @@ async function startServer() {
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`murodillayev_dev server running on http://0.0.0.0:${PORT}`);
+    console.log(`iStudy IT Kurslar server running on http://0.0.0.0:${PORT}`);
   });
 }
 

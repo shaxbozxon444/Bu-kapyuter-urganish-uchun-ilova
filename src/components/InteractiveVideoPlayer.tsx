@@ -688,7 +688,7 @@ function SceneMotionVisual({
 
   if (visualType === 'network') {
     const netNodes = [
-      { t: 'Brauzer', sub: 'murodillayev.dev' },
+      { t: 'Brauzer', sub: 'istudy.uz' },
       { t: 'DNS', sub: 'IP qidiruv' },
       { t: 'Cloud Server', sub: '104.21.48.192' },
     ];

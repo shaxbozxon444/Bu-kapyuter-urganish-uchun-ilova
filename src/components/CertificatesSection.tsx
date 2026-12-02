@@ -1,17 +1,13 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import {
   Award,
-  Camera,
   CheckCircle2,
   ClipboardCheck,
-  Clock,
   Download,
-  Lock,
   ShieldCheck,
   XCircle,
 } from 'lucide-react';
 import type { CertificateRecord } from '../data/curriculum';
-import { formatRemainingCountdown, isExamScopeLocked } from '../utils/examCooldown';
 import { CertificateBuilderModal } from './CertificateBuilderModal';
 import { CertificatePreviewModal } from './CertificatePreviewModal';
 import type { ExamAttemptRecord, ExamScope } from './FinalExamSection';
@@ -39,8 +35,6 @@ export function CertificatesSection({
   certificates,
   examResults,
   examAttempts,
-  examLockedUntil,
-  maxAttempts,
   readinessSummary,
   defaultStudentName = '',
   onCreateCertificate,
@@ -48,18 +42,6 @@ export function CertificatesSection({
 }: CertificatesSectionProps) {
   const [selectedCert, setSelectedCert] = useState<CertificateRecord | null>(null);
   const [builderAttempt, setBuilderAttempt] = useState<ExamAttemptRecord | null>(null);
-  const [nowMs, setNowMs] = useState(() => Date.now());
-
-  const hasAnyLock =
-    isExamScopeLocked(examLockedUntil.literacy, nowMs) ||
-    isExamScopeLocked(examLockedUntil.programming, nowMs) ||
-    isExamScopeLocked(examLockedUntil.all, nowMs);
-
-  useEffect(() => {
-    if (!hasAnyLock) return;
-    const t = window.setInterval(() => setNowMs(Date.now()), 1000);
-    return () => window.clearInterval(t);
-  }, [hasAnyLock]);
 
   const scopes: Array<{ id: ExamScope; label: string }> = [
     { id: 'literacy', label: 'Kompyuter savodxonligi' },
@@ -68,7 +50,10 @@ export function CertificatesSection({
   ];
 
   const passedWithoutCert = examResults.filter(
-    (r) => r.passed && !certificates.some((c) => c.attemptId === r.id)
+    (r) =>
+      r.total > 0 &&
+      r.score === r.total &&
+      !certificates.some((c) => c.attemptId === r.id)
   );
 
   const totalLearningItems = readinessSummary
@@ -94,7 +79,7 @@ export function CertificatesSection({
             </h1>
             <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 mt-1 max-w-2xl">
               Imtihonga kirishdan oldin qolgan imkoniyatingiz va tayyorgarligingizni tekshiring.
-              Imtihondan o‘tsangiz, darhol rasm holatda sertifikat chiqarishingiz mumkin.
+              Imtihondan o‘tsangiz, darhol IT yo‘nalishiga mos rasmiy sertifikat chiqarishingiz mumkin.
             </p>
           </div>
 
@@ -151,15 +136,11 @@ export function CertificatesSection({
         {/* Exam Eligibility & Attempts Check Grid */}
         <div>
           <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white mb-3">
-            Imtihon imkoniyatini tekshirish (Har yo‘nalishda 3 ta urinish)
+            Imtihon holati (Cheksiz urinish · O‘tish talabi: 100%)
           </h2>
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
             {scopes.map((s) => {
-              const lockedUntil = examLockedUntil[s.id] ?? 0;
-              const locked = isExamScopeLocked(lockedUntil, nowMs);
-              const used = locked ? maxAttempts : (examAttempts[s.id] ?? 0);
-              const left = locked ? 0 : Math.max(0, maxAttempts - used);
-              const eligible = !locked && left > 0;
+              const used = examAttempts[s.id] ?? 0;
 
               const scopeAttempts = examResults.filter((r) => r.examScope === s.id);
               const best = scopeAttempts.reduce<ExamAttemptRecord | null>((acc, curr) => {
@@ -177,22 +158,10 @@ export function CertificatesSection({
                   <div>
                     <div className="flex items-center justify-between gap-2 text-xs mb-1.5">
                       <span className="text-slate-500 dark:text-slate-400">Imkoniyat holati</span>
-                      {locked ? (
-                        <span className="inline-flex items-center gap-1 text-rose-600 dark:text-rose-400 font-semibold">
-                          <Clock className="w-3.5 h-3.5" />
-                          24 soatlik blok
-                        </span>
-                      ) : eligible ? (
-                        <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-400 font-semibold">
-                          <ShieldCheck className="w-3.5 h-3.5" />
-                          Ruxsat bor
-                        </span>
-                      ) : (
-                        <span className="inline-flex items-center gap-1 text-rose-600 dark:text-rose-400 font-semibold">
-                          <Lock className="w-3.5 h-3.5" />
-                          Tugagan
-                        </span>
-                      )}
+                      <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-400 font-semibold">
+                        <ShieldCheck className="w-3.5 h-3.5" />
+                        Ruxsat bor (Cheksiz)
+                      </span>
                     </div>
 
                     <div className="text-base font-bold text-slate-900 dark:text-white mb-3">
@@ -200,40 +169,23 @@ export function CertificatesSection({
                     </div>
 
                     <div className="flex items-baseline justify-between gap-2">
-                      <span
-                        className={`text-2xl font-bold font-mono tabular-nums ${
-                          !eligible
-                            ? 'text-rose-600 dark:text-rose-400'
-                            : 'text-emerald-700 dark:text-emerald-400'
-                        }`}
-                      >
-                        {left} / {maxAttempts}
+                      <span className="text-xl font-bold font-mono tabular-nums text-emerald-700 dark:text-emerald-400">
+                        Cheksiz (∞)
                       </span>
                       <span className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
-                        {locked
-                          ? `Ochiladi: ${formatRemainingCountdown(lockedUntil, nowMs)}`
-                          : best
-                            ? `Eng yaxshi: ${best.score}/${best.total}`
-                            : 'Hali topshirilmagan'}
+                        {best
+                          ? `${used} urinish · Eng yaxshi: ${best.score}/${best.total}`
+                          : `${used} urinish`}
                       </span>
                     </div>
                   </div>
 
                   <button
                     type="button"
-                    disabled={!eligible}
                     onClick={() => onGoToExam(s.id)}
-                    className={`w-full min-h-[42px] px-4 py-2 text-xs font-semibold rounded-xl transition-colors ${
-                      eligible
-                        ? 'bg-slate-900 dark:bg-sky-500 text-white dark:text-slate-950 hover:bg-slate-800 dark:hover:bg-sky-400 cursor-pointer'
-                        : 'bg-slate-100 dark:bg-slate-800 text-slate-400 dark:text-slate-500 cursor-not-allowed'
-                    }`}
+                    className="w-full min-h-[42px] px-4 py-2 text-xs font-semibold rounded-xl transition-colors bg-slate-900 dark:bg-sky-500 text-white dark:text-slate-950 hover:bg-slate-800 dark:hover:bg-sky-400 cursor-pointer"
                   >
-                    {locked
-                      ? '24 soatdan keyin ochiladi'
-                      : eligible
-                        ? 'Tekshirildi · Imtihonga kirish'
-                        : 'Imkoniyat tugagan'}
+                    Imtihonga kirish
                   </button>
                 </div>
               );
@@ -272,8 +224,8 @@ export function CertificatesSection({
                       onClick={() => setBuilderAttempt(r)}
                       className="min-h-[42px] inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                     >
-                      <Camera className="w-4 h-4 shrink-0" />
-                      <span>Ism va rasm bilan sertifikat chiqarish</span>
+                      <Award className="w-4 h-4 shrink-0" />
+                      <span>IT sertifikat chiqarish</span>
                     </button>
                   </div>
                 );
@@ -282,21 +234,21 @@ export function CertificatesSection({
           </div>
         )}
 
-        {/* Issued Image Certificates */}
+        {/* Issued IT Certificates */}
         <div>
           <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white mb-3">
-            Olingan rasm sertifikatlar ({certificates.length} ta)
+            Olingan IT sertifikatlar ({certificates.length} ta)
           </h2>
 
           {certificates.length === 0 ? (
             <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 text-center">
               <Award className="w-9 h-9 text-slate-400 mx-auto mb-2.5" />
               <h3 className="text-sm sm:text-base font-semibold text-slate-900 dark:text-white mb-1">
-                Hozircha rasm sertifikat chiqarilmagan
+                Hozircha IT sertifikat chiqarilmagan
               </h3>
               <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 max-w-md mx-auto">
-                Imtihondan kamida 75% ball to‘plashingiz bilan ism-familiyangiz va rasmingizni
-                qo‘yib rasm sertifikat chiqarishingiz mumkin.
+                Imtihondan 100% (masalan, 20/20) ball to‘plashingiz bilan ism va familiyangizni
+                kiritib rasmiy IT sertifikat chiqarishingiz mumkin.
               </p>
             </div>
           ) : (
@@ -307,13 +259,17 @@ export function CertificatesSection({
                   className="bg-white dark:bg-slate-900 border border-emerald-300 dark:border-emerald-800 rounded-2xl p-4 sm:p-5 flex flex-col justify-between gap-4"
                 >
                   <div className="flex items-start gap-3.5">
-                    {cert.photoDataUrl && (
-                      <img
-                        src={cert.photoDataUrl}
-                        alt={cert.studentName}
-                        className="w-14 h-14 rounded-xl object-cover border border-slate-200 dark:border-slate-700 shrink-0"
-                      />
-                    )}
+                    <div
+                      className={`w-12 h-12 rounded-xl flex items-center justify-center shrink-0 ${
+                        cert.scope === 'programming'
+                          ? 'bg-indigo-100 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300'
+                          : cert.scope === 'all'
+                            ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                            : 'bg-sky-100 text-sky-700 dark:bg-sky-950/60 dark:text-sky-300'
+                      }`}
+                    >
+                      <Award className="w-6 h-6" />
+                    </div>
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400 mb-1">
                         <span className="font-mono font-semibold text-emerald-700 dark:text-emerald-400">
@@ -347,7 +303,7 @@ export function CertificatesSection({
                       className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                     >
                       <Download className="w-3.5 h-3.5 shrink-0" />
-                      <span>Rasmni ko‘rish / Yuklash</span>
+                      <span>Sertifikatni ko‘rish / Yuklash</span>
                     </button>
                   </div>
                 </div>
@@ -391,10 +347,10 @@ export function CertificatesSection({
                           {r.score} / {r.total}
                         </td>
                         <td className="py-3 px-4 text-xs font-semibold">
-                          {r.passed ? (
+                          {r.total > 0 && r.score === r.total ? (
                             <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-400">
                               <CheckCircle2 className="w-3.5 h-3.5" />
-                              O‘tdi
+                              O‘tdi (100%)
                             </span>
                           ) : (
                             <span className="inline-flex items-center gap-1 text-rose-700 dark:text-rose-400">

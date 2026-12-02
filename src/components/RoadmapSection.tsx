@@ -107,8 +107,8 @@ export function RoadmapSection({
     },
     {
       num: '04',
-      title: `Yakuniy imtihon (Qolgan imkoniyat: ${remainingAttempts}/${maxAttempts})`,
-      desc: '20 ta murakkab savoldan kamida 15 tasiga (75%) to‘g‘ri javob bering. Har bir yo‘nalishga faqat 3 marta urinish beriladi!',
+      title: 'Yakuniy imtihon (Cheksiz imkoniyat)',
+      desc: 'Barcha savollarga (masalan, 20/20 — 100%) to‘g‘ri javob bering. Imtihonni xohlagancha qayta topshirishingiz mumkin!',
       done: trackCert ? 1 : attemptsUsed > 0 ? 1 : 0,
       total: 1,
       icon: ClipboardCheck,
@@ -117,7 +117,7 @@ export function RoadmapSection({
     },
     {
       num: '05',
-      title: 'Rasmiy BilimKod sertifikatini olish',
+      title: 'Rasmiy iStudy IT Kurslar sertifikatini olish',
       desc: 'Imtihondan o‘tganingizdan so‘ng ustoz (Admin panel) orqali rasmiy sertifikatingiz chiqariladi va yuklab olishingiz mumkin bo‘ladi.',
       done: trackCert ? 1 : 0,
       total: 1,
